@@ -15,18 +15,22 @@ $edopro  = Join-Path $root 'edopro'
 $config  = if ($Release) { 'Release' } else { 'Debug' }
 $version = (Get-Content (Join-Path $root 'TEAMPLAY_VERSION') -Raw).Trim()
 $updateUrl = "https://itsprofoak26-code.github.io/teamplay-updates/check/$version.json"
+# Discord application for "Playing..." status and invites (Discord Developer Portal; not a secret)
+$discordFile = Join-Path $root 'DISCORD_APP_ID'
+$discordId = if (Test-Path $discordFile) { (Get-Content $discordFile -Raw).Trim() } else { '' }
+$premakeKey = "$version|$discordId"
 $stamp   = Join-Path $edopro 'build\.teamplay-version'
 
-$stale = -not (Test-Path $stamp) -or ((Get-Content $stamp -Raw).Trim() -ne $version)
+$stale = -not (Test-Path $stamp) -or ((Get-Content $stamp -Raw).Trim() -ne $premakeKey)
 if ($Premake -or $stale -or -not (Test-Path "$edopro\build\ygo.sln")) {
     $env:DXSDK_DIR = "$deps\dxsdk\"
     Push-Location $edopro
     & "$deps\premake\premake5.exe" vs2022 --vcpkg-root=..\deps\vcpkg --vcpkg-triplet=-windows-static `
         --bundled-font=NotoSansJP-Regular.otf --sound=miniaudio --no-joystick=true `
-        "--teamplay-version=$version" "--update-url=$updateUrl"
+        "--teamplay-version=$version" "--update-url=$updateUrl" $(if ($discordId) { "--discord=$discordId" })
     Pop-Location
     if ($LASTEXITCODE) { throw 'premake failed' }
-    Set-Content -Path $stamp -Value $version -NoNewline
+    Set-Content -Path $stamp -Value $premakeKey -NoNewline
 }
 
 $msb = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
