@@ -38,6 +38,14 @@ using LoadScript_t = int (*)(OCG_Duel, const char*, uint32_t, const char*);
 static CreateDuel_t pCreateDuel; static DestroyDuel_t pDestroyDuel; static NewCard_t pNewCard;
 static StartDuel_t pStartDuel; static Process_t pProcess; static GetMessage_t pGetMessage;
 static SetResponse_t pSetResponse; static QueryCount_t pQueryCount; static QueryLocation_t pQueryLocation;
+// Every answer given, in order (to rebuild the duel for the undo check)
+static SetResponse_t pRealSetResponse;
+static std::vector<std::vector<uint8_t>> g_answers;
+static void recording_set_response(OCG_Duel duel, const void* buffer, uint32_t length) {
+	const auto* bytes = static_cast<const uint8_t*>(buffer);
+	g_answers.emplace_back(bytes, bytes + length);
+	pRealSetResponse(duel, buffer, length);
+}
 static LoadScript_t pLoadScript;
 
 static int failures = 0;
@@ -204,7 +212,12 @@ int main(int argc, char** argv) {
 	LOAD(pStartDuel, "OCG_StartDuel"); LOAD(pProcess, "OCG_DuelProcess"); LOAD(pGetMessage, "OCG_DuelGetMessage");
 	LOAD(pSetResponse, "OCG_DuelSetResponse"); LOAD(pQueryCount, "OCG_DuelQueryCount"); LOAD(pQueryLocation, "OCG_DuelQueryLocation");
 	LOAD(pLoadScript, "OCG_LoadScript");
+	// Record every answer, so the duel can be rebuilt from them (team play undo)
+	pRealSetResponse = pSetResponse;
+	pSetResponse = recording_set_response;
 
+	// The same seed, options and cards every time: rebuilding with the same answers must give the same duel
+	auto make_duel = [&]() -> OCG_Duel {
 	OCG_DuelOptions opts{};
 	opts.seed[0] = 5; opts.seed[1] = 6; opts.seed[2] = 7; opts.seed[3] = 8;
 	opts.flags = DUEL_MODE_MR5 | DUEL_TEAM_PLAY;
@@ -213,7 +226,7 @@ int main(int argc, char** argv) {
 	opts.cardReader = card_reader; opts.cardReaderDone = card_reader_done;
 	opts.scriptReader = script_reader; opts.logHandler = log_handler;
 	OCG_Duel duel = nullptr;
-	if(pCreateDuel(&duel, &opts) != OCG_DUEL_CREATION_SUCCESS) { std::printf("create failed\n"); return 2; }
+	if(pCreateDuel(&duel, &opts) != OCG_DUEL_CREATION_SUCCESS) { std::printf("create failed\n"); return nullptr; }
 	for(uint8_t t = 0; t < 2; ++t) {
 		for(uint8_t d = 0; d < 2; ++d) {
 			OCG_NewCardInfo ci{};
@@ -238,6 +251,22 @@ int main(int argc, char** argv) {
 		pNewCard(duel, &ci);
 	}
 	pStartDuel(duel);
+	return duel;
+	};
+	OCG_Duel duel = make_duel();
+	if(!duel) return 2;
+	// Board state per team and duelist: hand, Deck, GY, banished
+	auto snapshot = [&](OCG_Duel which) {
+		std::vector<uint32_t> state;
+		for(uint8_t t = 0; t < 2; ++t)
+			for(uint32_t loc : { LOCATION_HAND, LOCATION_DECK, LOCATION_GRAVE, LOCATION_REMOVED }) {
+				uint32_t c[2]; loc_by_duelist(which, t, loc, c);
+				state.push_back(c[0]); state.push_back(c[1]);
+			}
+		return state;
+	};
+	std::vector<uint32_t> undo_state;   // turn 5 action menu
+	size_t undo_answers = 0;            // answers given before that menu
 
 	int turn = 0;
 	int prompts = 0;                    // duelist-choice prompts answered
@@ -344,6 +373,9 @@ int main(int argc, char** argv) {
 					CHECK(h1[0] == 6 && h1[1] == 6 && k1[0] == 7 && k1[1] == 13, "team 1: only duelist 0 should discard and redraw (want hand 6/6, Deck 7/13)");
 					CHECK(g1 == 8, "team 1 GY: 2 hand-limit + 6 discarded (want 8, got %u)", g1);
 					checked[2] = true;
+					// Undo check: remember this point, to rebuild the duel up to it afterwards
+					undo_state = snapshot(duel);
+					undo_answers = g_answers.size();
 				}
 				int32_t resp = 7; // go to End Phase
 				pSetResponse(duel, &resp, sizeof(resp));
@@ -392,6 +424,31 @@ int main(int argc, char** argv) {
 	CHECK(saw_retry, "the deliberate invalid answer should have been rejected with MSG_RETRY");
 	CHECK(announced.size() == static_cast<size_t>(prompts) + 1, "every choice should be announced, plus the automatic one (%zu for %d prompts)", announced.size(), prompts);
 	pDestroyDuel(duel);
+
+	// Undo: rebuild the duel from scratch and replay the answers given before turn 5's action menu.
+	// The team-play engine must be deterministic, so the board must match the snapshot exactly.
+	{
+		OCG_Duel again = make_duel();
+		size_t fed = 0;
+		bool reached = false;
+		for(int guard2 = 0; guard2 < 100000 && again; ++guard2) {
+			const int st = pProcess(again);
+			uint32_t len = 0;
+			pGetMessage(again, &len);
+			if(st == OCG_DUEL_STATUS_AWAITING) {
+				if(fed == undo_answers) { reached = true; break; }
+				auto& a = g_answers[fed++];
+				pRealSetResponse(again, a.data(), static_cast<uint32_t>(a.size()));
+			} else if(st == OCG_DUEL_STATUS_END)
+				break;
+		}
+		const auto rebuilt = reached ? snapshot(again) : std::vector<uint32_t>{};
+		std::printf("  undo rebuild: replayed %zu of %zu answers, board %s the turn 5 snapshot\n",
+		            fed, g_answers.size(), (reached && rebuilt == undo_state) ? "matches" : "DIFFERS FROM");
+		CHECK(!undo_state.empty() && reached && rebuilt == undo_state, "rebuilding the duel from its answers must reproduce the same board");
+		if(again)
+			pDestroyDuel(again);
+	}
 	std::printf(failures ? "FAILED (%d)\n" : "PASSED\n", failures);
 	return failures ? 1 : 0;
 }

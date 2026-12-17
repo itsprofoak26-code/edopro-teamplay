@@ -125,6 +125,29 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 - The duel log puts the **team and player name** before each action, so everyone can see
   which teammate activated or answered.
 
+## Partner prompts (per-player setting)
+
+- A prompt **belongs** to the teammate who started the action: who chose the summon, activation
+  or attack, or activated that chain link. That covers its costs, targets, duelist choices and
+  resolution prompts. The action menus and "chain?" windows always go to both teammates.
+- The **Partner prompts** button (ON by default) decides whether *you* also see prompts that
+  belong to your teammate. It only changes what you see; your teammate has their own setting.
+  - ON: you get them too, and the first of you to answer wins.
+  - OFF: you see "Waiting for [name]…" and the duel waits for your teammate.
+- If the owner hasn't answered within **30 seconds**, the prompt is offered to the teammate too.
+
+## Undo
+
+- During its own turn, while its action menu is open, the turn team can press **Undo**.
+- Both opponents are asked to **accept or reject**; the first answer decides.
+- Accepted: the duel goes back to just before the team's last action from the Main or Battle
+  Phase action menu (the whole summon, activation or attack, with its chain and every prompt).
+  Only actions from the current turn can be undone, one at a time.
+- Because the engine is deterministic, redoing the same action gives the same results (same
+  shuffles, coin flips and draws); the opponents decide whether that is acceptable.
+- How it works: the server rebuilds the duel from its seed, cards and every answer except the
+  undone ones, then every client clears its field and catches up on the rewound duel.
+
 ## Compatibility and updates
 
 - Players install the team-play build. Card scripts and databases keep updating from the
