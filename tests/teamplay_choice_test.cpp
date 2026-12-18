@@ -3,12 +3,14 @@
 // duelist. Three scripted forced triggers on team 0's field mirror real cards:
 //   turn 1  "Card Trooper": mills 2 as a cost, then draws 1. The choice must be asked during the
 //           cost (once), and both the mill and the draw use the chosen duelist (we pick 1).
-//   turn 3  "Pot of Duality": no operation info; reveals the top 3, adds 1 to the hand. The choice
-//           must be asked when the Deck is revealed (we pick 0), and the card comes from that Deck.
+//   turn 3  "Pot of Duality": no operation info; takes the top 3 (before revealing them, like the real
+//           script), reveals them, adds 1 to the hand. The choice must be asked when the Deck top is
+//           first taken (we pick 1, not the Deck the engine would use unasked), and the card comes from
+//           that Deck.
 //   turn 5  "Card Destruction": each player discards their hand and draws that many. Must ask once
-//           per team (we pick own 1, opposing 0) and only the chosen duelists discard and draw.
+//           per team (we pick own 0, opposing 0) and only the chosen duelists discard and draw.
 //   turn 7  "Droll & Lock Bird": a team 0 field effect adds the top card of a Deck to the hand
-//           (duelist 0's). A forced trigger on team 1's field reacts like Droll & Lock Bird
+//           (asks whose Deck: we pick duelist 0). A forced trigger on team 1's field reacts like Droll & Lock Bird
 //           ("neither player can add cards from the Deck to the hand", "cannot draw"). Team 0's
 //           duelist must be chosen automatically from the card that was added (no prompt), so in
 //           the End Phase duelist 0 can't draw or add from their Deck, while duelist 1 still can.
@@ -71,8 +73,8 @@ static const char TROOPER_SCRIPT[] = TRIGGER_HEAD(3003, 1)
 	"end\n";
 static const char DUALITY_SCRIPT[] = TRIGGER_HEAD(3004, 3)
 	"	e:SetOperation(function(e,tp)\n"
-	"		Duel.ConfirmDecktop(tp,3)\n"
 	"		local g=Duel.GetDecktopGroup(tp,3)\n"
+	"		Duel.ConfirmDecktop(tp,3)\n"
 	"		Duel.SendtoHand(g:GetFirst(),nil,0x40)\n"
 	"	end)\n"
 	"	c:RegisterEffect(e)\n"
@@ -280,8 +282,9 @@ int main(int argc, char** argv) {
 	// Our answers: { turn, team asked about, duelist we pick }
 	auto pick = [&](uint32_t team) -> int32_t {
 		if(turn == 1) return 1;            // "Card Trooper": own duelist 1
-		if(turn == 3) return 0;            // "Pot of Duality": own duelist 0
-		return team == 0 ? 1 : 0;          // "Card Destruction": own duelist 1, opposing duelist 0
+		if(turn == 3) return 1;            // "Pot of Duality": own duelist 1 (unasked, duelist 0's larger Deck)
+		return 0;                          // "Card Destruction": own duelist 0, opposing duelist 0;
+		                                   // turn 7 search: duelist 0's Deck
 	};
 	auto counts = [&](uint8_t team, uint32_t loc, uint32_t out[2]) { loc_by_duelist(duel, team, loc, out); };
 
@@ -306,15 +309,15 @@ int main(int argc, char** argv) {
 					// Turn 7: duelist 0 of team 0 added a card from their Deck, so the Droll-like lock
 					// hits only them: they can't draw (0) and none of their Deck can be added; duelist 1
 					// draws (1) and all of their Deck can still be added.
-					// team 0 Deck before turn 7: 12/3; turn 7 drew 1/1 -> 11/2; search -1 from duelist 0 -> 10/2;
-					// duelist 1's End Phase draw -> 10/1. Addable: duelist 1's 1 card of 11.
+					// team 0 Deck before turn 7: 6/9; turn 7 drew 1/1 -> 5/8; search -1 from duelist 0 -> 4/8;
+					// duelist 1's End Phase draw -> 4/7. Addable: duelist 1's 7 cards of 11.
 					std::printf("  turn 7 (Droll & Lock Bird): draws locked/free %d/%d, Deck cards addable %d of %d, prompts %d, choices announced %zu\n",
 					            lock_seen[0], lock_seen[1], lock_seen[2], lock_seen[3], prompts - prompts_before_turn7, announced.size());
-					CHECK(prompts == prompts_before_turn7, "the locked duelist must be chosen automatically, without a prompt");
+					CHECK(prompts - prompts_before_turn7 == 1, "only the search should ask (whose Deck); the locked duelist must be chosen automatically");
 					CHECK(!announced.empty() && announced.back() == TEAM_DUELIST_DESC + 0 * 2 + 0, "the automatic choice (team 0 duelist 0) should be announced");
 					CHECK(lock_seen[0] == 0, "the duelist who added the card must not be able to draw");
 					CHECK(lock_seen[1] == 1, "their teammate must still be able to draw");
-					CHECK(lock_seen[2] == 1 && lock_seen[3] == 11, "only the teammate's Deck cards can be added to the hand (want 1 of 11)");
+					CHECK(lock_seen[2] == 7 && lock_seen[3] == 11, "only the teammate's Deck cards can be added to the hand (want 7 of 11)");
 					checked[3] = true;
 					done = true;
 				}
@@ -356,19 +359,19 @@ int main(int argc, char** argv) {
 					CHECK(h0[0] == 5 && h0[1] == 6 && k0[0] == 15 && k0[1] == 12, "mill 2 + draw 1 should both use duelist 1 (want hand 5/6, Deck 15/12)");
 					checked[0] = true;
 				} else if(turn == 3) {
-					// Draw Phase: hand 6/7, Deck 14/11. Revealed duelist 0's top 3, added 1.
+					// Draw Phase: hand 6/7, Deck 14/11. Took and revealed duelist 1's top 3, added 1.
 					std::printf("  turn 3 (Pot of Duality): prompts %d, hand %u/%u, Deck %u/%u\n", prompts, h0[0], h0[1], k0[0], k0[1]);
-					CHECK(prompts == 2, "revealing the Deck top should ask once (prompts %d)", prompts);
-					CHECK(h0[0] == 7 && h0[1] == 7 && k0[0] == 13 && k0[1] == 11, "the card should come from duelist 0's Deck (want hand 7/7, Deck 13/11)");
+					CHECK(prompts == 2, "taking the Deck top should ask once (prompts %d)", prompts);
+					CHECK(h0[0] == 6 && h0[1] == 8 && k0[0] == 14 && k0[1] == 10, "the card should come from duelist 1's Deck (want hand 6/8, Deck 14/10)");
 					checked[1] = true;
 				} else if(turn == 5) {
-					// Before: team 0 hand 7/7, Deck 12/10; team 1 hand 6/6, Deck 13/13.
-					// Team 0 duelist 1 discards 7, draws 7; team 1 duelist 0 discards 6, draws 6.
+					// Before: team 0 hand 7/7, Deck 13/9; team 1 hand 6/6, Deck 13/13.
+					// Team 0 duelist 0 discards 7, draws 7; team 1 duelist 0 discards 6, draws 6.
 					const uint32_t g0 = pQueryCount(duel, 0, LOCATION_GRAVE), g1 = pQueryCount(duel, 1, LOCATION_GRAVE);
 					std::printf("  turn 5 (Card Destruction): prompts %d, team 0 hand %u/%u Deck %u/%u GY %u, team 1 hand %u/%u Deck %u/%u GY %u\n",
 					            prompts, h0[0], h0[1], k0[0], k0[1], g0, h1[0], h1[1], k1[0], k1[1], g1);
 					CHECK(prompts == 4, "should ask once for each team (prompts %d)", prompts);
-					CHECK(h0[0] == 7 && h0[1] == 7 && k0[0] == 12 && k0[1] == 3, "team 0: only duelist 1 should discard and redraw (want hand 7/7, Deck 12/3)");
+					CHECK(h0[0] == 7 && h0[1] == 7 && k0[0] == 6 && k0[1] == 9, "team 0: only duelist 0 should discard and redraw (want hand 7/7, Deck 6/9)");
 					CHECK(g0 == 11, "team 0 GY: 2 milled + 2 hand-limit + 7 discarded (want 11, got %u)", g0);
 					CHECK(h1[0] == 6 && h1[1] == 6 && k1[0] == 7 && k1[1] == 13, "team 1: only duelist 0 should discard and redraw (want hand 6/6, Deck 7/13)");
 					CHECK(g1 == 8, "team 1 GY: 2 hand-limit + 6 discarded (want 8, got %u)", g1);
