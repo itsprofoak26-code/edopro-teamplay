@@ -1,8 +1,19 @@
 # Team Play Mode — Rules (draft v0.3)
 
-A 2v2 mode where **both teammates are active at the same time**. The rules engine still
-sees two players (team 0 and team 1); each team has two **duelists** whose private zones are
-live at once. ("Option B" — see Architecture below.)
+A team mode where **all teammates are active at the same time**. Teams have 1 to 3 duelists
+(2v2, 3v3, 3v2, ...). The rules engine still sees two players (team 0 and team 1); each team's
+**duelists** have private zones that are live at once. ("Option B" — see Architecture below.)
+
+## Practice (no opponents)
+
+- Host a Team Play room with **0** duelists on the second team (1, 2 or 3 against nobody).
+- There is no rock-paper-scissors: everyone on the team is asked "go first or second?", and the
+  first answer counts.
+- The empty side's turns pass on their own (straight to the End Phase), and it never chains.
+  Anything else it would have to decide is asked of your team instead.
+- The empty side cannot lose: its LP can go below 0 and it can "draw" from its empty Deck, and
+  the duel carries on. Your team still loses normally.
+- Undo needs no approval: there is nobody to ask, so it is accepted at once.
 
 ## Zones
 
@@ -19,8 +30,8 @@ live at once. ("Option B" — see Architecture below.)
 ## Setup and turn structure
 
 - **Opening hand:** each duelist draws 5.
-- **Turn 1:** both duelists on the team going first skip their draw.
-- **Draw Phase:** both teammates draw 1.
+- **Turn 1:** every duelist on the team going first skips their draw.
+- **Draw Phase:** every duelist on the turn team draws 1.
 - **Normal Summon / Set:** once per **team** per turn, unless an effect grants more.
 - **Hand size limit:** per duelist. In the End Phase, only cards from a hand that is over the
   limit can be discarded, but **either teammate** may make the choice. E.g. duelist 1 holds 8
@@ -118,10 +129,11 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 
 ## Viewing
 
-- You can always see your partner's hand.
-- The client has a hand-view toggle: **both hands**, **my hand**, or **partner's hand**.
-- Each side shows **two Deck piles and two Extra Deck piles**, one per duelist, each with its
-  own count. Duelist 1 is highlighted **red** and duelist 2 **blue** (placeholder colours).
+- You can always see your teammates' hands.
+- The client has a hand-view toggle: **my hand**, each **teammate's hand** in turn, then
+  **all hands**.
+- Each side shows **one Deck pile and one Extra Deck pile per duelist**, each with its own count.
+  Duelist 1 is highlighted **red**, duelist 2 **blue** and duelist 3 **green** (placeholder colours).
 - The duel log puts the **team and player name** before each action, so everyone can see
   which teammate activated or answered.
 
@@ -160,7 +172,7 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 ## Winning and losing
 
 - A team loses when its shared LP reaches 0.
-- A team loses when **either** duelist must draw from an empty Deck.
+- A team loses when **any** of its duelists must draw from an empty Deck.
 
 ## Architecture (Option B)
 

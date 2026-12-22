@@ -299,7 +299,7 @@ int main(int argc, char** argv) {
 					std::printf("  turn 2: after the choice draw: team 1 hand %u/%u, team 0 hand %u/%u, team 0 Deck %u/%u\n",
 					            h1[0], h1[1], h0[0], h0[1], dk0[0], dk0[1]);
 					CHECK(choice_prompts == 2, "expected 2 duelist-choice prompts (own team, opposing team), got %d", choice_prompts);
-					CHECK(announced.size() == 2 && announced[0] == TEAM_DUELIST_DESC + 1 * 2 + 1 && announced[1] == TEAM_DUELIST_DESC + 0 * 2 + 0,
+					CHECK(announced.size() == 2 && announced[0] == TEAM_DUELIST_OPTION(1, 1) && announced[1] == TEAM_DUELIST_OPTION(0, 0),
 					      "both choices should be announced (team 1 duelist 1, then team 0 duelist 0)");
 					CHECK(h1[0] == 6 && h1[1] == 7, "team 1's chosen duelist 1 should draw (want 6/7)");
 					CHECK(h0[0] == 7 && h0[1] == 5, "team 0's chosen duelist 0 should draw (want 7/5)");
@@ -382,14 +382,14 @@ int main(int argc, char** argv) {
 				break;
 			}
 			case MSG_SELECT_OPTION: {
-				// Team play duelist choice: options are TEAM_DUELIST_DESC + team*2 + duelist
+				// Team play duelist choice: options are TEAM_DUELIST_OPTION(team, duelist)
 				uint8_t pl = d[0], cnt = d[1];
 				uint64_t o0 = 0, o1 = 0;
 				std::memcpy(&o0, d + 2, 8);
 				if(cnt > 1) std::memcpy(&o1, d + 10, 8);
-				const bool is_choice = cnt == 2 && o0 >= TEAM_DUELIST_DESC && o0 < TEAM_DUELIST_DESC + 4 && o1 == o0 + 1;
+				const bool is_choice = cnt == 2 && o0 >= TEAM_DUELIST_DESC && o0 < TEAM_DUELIST_DESC + 6 && o1 == o0 + 1;
 				CHECK(is_choice, "unexpected option prompt on turn %d", turn);
-				const uint32_t team = static_cast<uint32_t>((o0 - TEAM_DUELIST_DESC) / 2);
+				const uint32_t team = static_cast<uint32_t>((o0 - TEAM_DUELIST_DESC) / 3);
 				std::printf("  turn %d: team %u asked to choose a duelist of team %u\n", turn, pl, team);
 				++choice_prompts;
 				int32_t resp = team == pl ? 1 : 0; // own team: duelist 1, opposing team: duelist 0
@@ -399,7 +399,7 @@ int main(int argc, char** argv) {
 			}
 			case MSG_HINT: {
 				uint64_t desc; std::memcpy(&desc, d + 2, 8);
-				if(d[0] == HINT_OPSELECTED && desc >= TEAM_DUELIST_DESC && desc < TEAM_DUELIST_DESC + 4)
+				if(d[0] == HINT_OPSELECTED && desc >= TEAM_DUELIST_DESC && desc < TEAM_DUELIST_DESC + 6)
 					announced.push_back(desc);
 				break;
 			}

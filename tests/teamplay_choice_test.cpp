@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
 					std::printf("  turn 7 (Droll & Lock Bird): draws locked/free %d/%d, Deck cards addable %d of %d, prompts %d, choices announced %zu\n",
 					            lock_seen[0], lock_seen[1], lock_seen[2], lock_seen[3], prompts - prompts_before_turn7, announced.size());
 					CHECK(prompts - prompts_before_turn7 == 1, "only the search should ask (whose Deck); the locked duelist must be chosen automatically");
-					CHECK(!announced.empty() && announced.back() == TEAM_DUELIST_DESC + 0 * 2 + 0, "the automatic choice (team 0 duelist 0) should be announced");
+					CHECK(!announced.empty() && announced.back() == TEAM_DUELIST_OPTION(0, 0), "the automatic choice (team 0 duelist 0) should be announced");
 					CHECK(lock_seen[0] == 0, "the duelist who added the card must not be able to draw");
 					CHECK(lock_seen[1] == 1, "their teammate must still be able to draw");
 					CHECK(lock_seen[2] == 7 && lock_seen[3] == 11, "only the teammate's Deck cards can be added to the hand (want 7 of 11)");
@@ -324,16 +324,16 @@ int main(int argc, char** argv) {
 				break;
 			case MSG_HINT: {
 				uint64_t desc; std::memcpy(&desc, d + 2, 8);
-				if(d[0] == HINT_OPSELECTED && desc >= TEAM_DUELIST_DESC && desc < TEAM_DUELIST_DESC + 4)
+				if(d[0] == HINT_OPSELECTED && desc >= TEAM_DUELIST_DESC && desc < TEAM_DUELIST_DESC + 6)
 					announced.push_back(desc);
 				break;
 			}
 			case MSG_SELECT_OPTION: {
 				uint8_t cnt = d[1];
 				uint64_t o0 = 0; std::memcpy(&o0, d + 2, 8);
-				const bool is_choice = cnt == 2 && o0 >= TEAM_DUELIST_DESC && o0 < TEAM_DUELIST_DESC + 4;
+				const bool is_choice = cnt == 2 && o0 >= TEAM_DUELIST_DESC && o0 < TEAM_DUELIST_DESC + 6;
 				CHECK(is_choice, "unexpected option prompt on turn %d", turn);
-				const uint32_t team = static_cast<uint32_t>((o0 - TEAM_DUELIST_DESC) / 2);
+				const uint32_t team = static_cast<uint32_t>((o0 - TEAM_DUELIST_DESC) / 3);
 				const int32_t resp = pick(team);
 				std::printf("  turn %d: asked to choose a duelist of team %u -> %d\n", turn, team, resp);
 				++prompts;
