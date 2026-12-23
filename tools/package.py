@@ -83,7 +83,8 @@ def build_install_zip(path, bin_dir, run_dir, cardscripts_dir):
         # Base card databases and scripts (the client keeps them current from GitHub afterwards)
         exp = os.path.join(run_dir, "expansions")
         for name in sorted(os.listdir(exp)):
-            if name.endswith(".cdb"):
+            # Set databases go stale (cards are renumbered on release); the client downloads current ones
+            if name.endswith(".cdb") and not name.startswith(("prerelease-", "release-")):
                 put(os.path.join(exp, name), "expansions/" + name)
         for rel in git_files(cardscripts_dir):
             if rel.startswith(".github/") or not rel.endswith(".lua"):
