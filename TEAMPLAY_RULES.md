@@ -132,8 +132,12 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 - You can always see your teammates' hands.
 - The client has a hand-view toggle: **my hand**, each **teammate's hand** in turn, then
   **all hands**.
-- Each side shows **one Deck pile and one Extra Deck pile per duelist**, each with its own count.
-  Duelist 1 is highlighted **red**, duelist 2 **blue** and duelist 3 **green** (placeholder colours).
+- Each side shows **one Deck pile and one Extra Deck pile**, with every duelist's card count on it in
+  player order ("15 / 12 / 15"). Your own side shows your own pile.
+- Clicking a pile **lists that team's players**; pick one to open their Extra Deck. A star marks a
+  player whose pile has a card that can be used right now. The Deck works the same way, but only
+  lists players who can use a card in it (in replays, everyone's Deck can be looked through).
+- Cards are outlined **red** for duelist 1, **blue** for duelist 2 and **green** for duelist 3.
 - The duel log puts the **team and player name** before each action, so everyone can see
   which teammate activated or answered.
 
