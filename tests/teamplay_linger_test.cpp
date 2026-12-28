@@ -6,7 +6,7 @@
 //     activated the card (rule 1), even though it runs later, outside the chain. Duelist 1's
 //     Deck is larger, so the old "duelist with more cards" fallback would pick duelist 1.
 //   - an activation limit (EFFECT_FLAG_OATH): "cards cannot be added from your Deck to the hand
-//     this turn". Activation limits stay team-wide, so neither duelist's Deck may be added.
+//     this turn". It locks only duelist 0, who used the card: duelist 1's cards can still be added.
 // A team 0 field card probes, in the End Phase, how many of the team's Deck cards could be added.
 // Build/run: see tests/run_core_test.ps1
 #define _CRT_SECURE_NO_WARNINGS
@@ -194,10 +194,10 @@ int main(int argc, char** argv) {
 				if(turn == 2) {
 					// Turn 1: no Draw Phase draw for the first team. The lingering effect drew 2.
 					uint32_t dk[2]; loc_by_duelist(duel, 0, LOCATION_DECK, dk);
-					std::printf("  turn 1 End Phase: team 0 Deck %u/%u (want 13/20), probe: %d of %d Deck cards addable (want 0)\n",
+					std::printf("  turn 1 End Phase: team 0 Deck %u/%u (want 13/20), probe: %d of %d Deck cards addable (want 20: only duelist 1's)\n",
 					            dk[0], dk[1], probe[0], probe[1]);
 					CHECK(dk[0] == 13 && dk[1] == 20, "both lingering draws must come from the activating duelist's Deck");
-					CHECK(probe[0] == 0 && probe[1] > 0, "the activation limit (oath) must stay team-wide: no Deck card of either duelist can be added");
+					CHECK(probe[0] == 20 && probe[1] > 20, "a restriction paid at activation (oath) must lock only the duelist who used the card");
 					checked = true;
 					done = true;
 				}

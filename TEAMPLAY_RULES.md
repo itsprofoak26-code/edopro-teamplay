@@ -1,4 +1,4 @@
-# Team Play Mode — Rules (draft v0.3)
+# Team Play Mode — Rules (draft v0.4)
 
 A team mode where **all teammates are active at the same time**. Teams have 1 to 3 duelists
 (2v2, 3v3, 3v2, ...). The rules engine still sees two players (team 0 and team 1); each team's
@@ -108,6 +108,8 @@ the Deck to the hand") apply per team to the duelist that effect applies to:
 - the effect is bound to one duelist (rule 1, or a chosen duelist) → only that duelist is affected;
 - otherwise → the whole team.
 
+Restrictions a card puts on its own user follow the next section instead.
+
 E.g. **Droll & Lock Bird** (activated from the hand) locks only the duelist who added the card
 and the duelist who activated Droll. Their teammates can still add from the Deck and draw.
 
@@ -115,9 +117,31 @@ Those lasting effects keep that binding whenever they act later, even outside a 
 the card has left the hand. E.g. **Mulcharmy Fuwalos**: every "draw 1 each time…" draw comes from
 the activating duelist's Deck, and its End Phase check counts and shuffles only that duelist's hand.
 
-**Exception: activation limits stay team-wide.** Restrictions a card puts on its own activation
-("you can only activate 1 other Mulcharmy monster effect this turn", "you cannot Special Summon
-the turn you activate this") apply to the **whole team** (engine: `EFFECT_FLAG_OATH`).
+### Restrictions on yourself ("locks")
+"You cannot Special Summon this turn, except DARK monsters", "you cannot Special Summon the turn you
+activate this" and similar lock **one duelist**, not the team:
+- **Who is locked:** the duelist who used the card, plus any teammate who paid for it with a card from
+  their own hand, Deck or Extra Deck. A card in a hand, Deck or Extra Deck is used by its holder. A
+  card on the field, in the GY or banished is used by whoever clicked it.
+- **Their cards are locked too:** hand, Extra Deck and every monster that belongs to them, including
+  monsters already on the field. A teammate may use those monsters for a summon the restriction
+  allows. E.g. A is locked to DARK: B can use A's monsters to summon a DARK Link Monster.
+- **The new monster belongs to whoever summoned it.** B's Link Monster is free of A's lock, unless B is
+  locked or the monster comes with its own restriction.
+- If a locked duelist clicks a shared card their lock forbids, a Spell/Trap counts as used by a teammate
+  who is not locked (that is how setting a card passes it on). A monster summoned from a teammate's
+  Extra Deck then counts as summoned by that teammate.
+- "The turn you activate this" looks only at what that duelist summoned or attacked with this turn.
+- A monster that leaves the field or changes sides goes back to belonging to its owner.
+- **Shown** with a padlock on the locked cards; hover one to read the restrictions.
+- **Still per team:** Normal Summons, "once per turn", and limits that count uses ("you can only
+  activate 1 other Mulcharmy monster effect this turn"). Battle Phase restrictions ("you cannot
+  conduct your Battle Phase") too, because the phase is shared.
+- Not covered yet: a monster's own special way of summoning that tributes or banishes a locked monster
+  without calling it Fusion, Ritual, Synchro, Xyz or Link material is not checked against the lock.
+
+Engine: `effect::team_lock`, `field::team_user`, `field::team_material_allowed`; the server names the
+clicking duelist with `OCG_DuelSetTeamActor`, clients get `MSG_TEAM_LOCK`. Test: `teamplay_lock_test`.
 
 ### Returning to the owner
 "Return to its owner's hand/Deck/Extra Deck" sends the card back to the duelist whose Deck it
@@ -200,7 +224,7 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 ## Implementation status
 
 ### Milestone 1: both hands live (done, waiting on a LAN test)
-- **Host:** press **Team** next to Relay on the host screen. It only applies to 2 vs 2 games; any other team size ignores it.
+- **Host:** the **Mode** menu on the host screen starts on Team Play. Tag and Relay are the official modes.
 - **Core** (`DUEL_TEAM_PLAY`):
   - Each card is tagged with its duelist.
   - Each duelist draws a 5-card opening hand. The first team skips the turn-1 draw. After that, both duelists on the turn team draw.
