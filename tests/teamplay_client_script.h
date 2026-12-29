@@ -177,7 +177,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 			if(started) break;
 			Wait(100);
 		}
-	}
+	} else if(!WaitFor([] { return mainGame->dInfo.isStarted && mainGame->dInfo.turn > 0; }, 20000, "the first turn")) return;
 	Wait(1500); Idle();
 	State("start");
 	Shot("05_start");

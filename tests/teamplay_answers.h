@@ -6,9 +6,11 @@
 #include <cstdint>
 #include <cstring>
 #include <random>
+#include <map>
 #include <vector>
 #include "ocgapi_constants.h"
 
+static std::map<uint32_t, uint32_t> card_type;
 static std::vector<uint32_t> main_pool, extra_pool; // cards to name when a card has to be declared
 
 struct Reader {
@@ -17,6 +19,21 @@ struct Reader {
 	uint8_t u8() { return get<uint8_t>(); }
 	uint32_t u32() { return get<uint32_t>(); }
 };
+// Whether a card may be declared; anything but types and names counts as true
+static bool declarable(const uint8_t* m, uint32_t code) {
+	std::vector<uint64_t> stack;
+	auto pop = [&stack] { uint64_t v = 1; if(!stack.empty()) { v = stack.back(); stack.pop_back(); } return v; };
+	for(int i = 0; i < m[2]; ++i) {
+		uint64_t op; std::memcpy(&op, m + 3 + 8 * i, 8);
+		if(op == OPCODE_ISTYPE) stack.push_back((card_type[code] & pop()) != 0);
+		else if(op == OPCODE_ISCODE) stack.push_back(code == pop());
+		else if(op == OPCODE_AND) { const auto a = pop(), b = pop(); stack.push_back(a && b); }
+		else if(op == OPCODE_OR) { const auto a = pop(), b = pop(); stack.push_back(a || b); }
+		else if(op == OPCODE_NOT) stack.push_back(!pop());
+		else stack.push_back(op);
+	}
+	return stack.empty() || stack.back();
+}
 // A random answer to a prompt; false: not a prompt
 static bool answer(const uint8_t* m, int teams, std::mt19937& rng, int tries, std::vector<uint8_t>& out) {
 	Reader r{ m + 1 };
@@ -129,7 +146,13 @@ static bool answer(const uint8_t* m, int teams, std::mt19937& rng, int tries, st
 		if(m[0] == MSG_ANNOUNCE_RACE) put(v); else put(static_cast<uint32_t>(v));
 		return true;
 	}
-	case MSG_ANNOUNCE_CARD: put(static_cast<int32_t>(tries % 2 ? main_pool[rng() % main_pool.size()] : extra_pool[rng() % extra_pool.size()])); return true;
+	case MSG_ANNOUNCE_CARD:
+		for(int guard = 0; guard < 3000; ++guard) {
+			const auto& pool = guard % 2 ? main_pool : extra_pool;
+			const auto code = pool[rng() % pool.size()];
+			if(declarable(m, code)) { put(static_cast<int32_t>(code)); return true; }
+		}
+		put(static_cast<int32_t>(tries % 2 ? main_pool[rng() % main_pool.size()] : extra_pool[rng() % extra_pool.size()])); return true;
 	case MSG_ROCK_PAPER_SCISSORS: put(static_cast<int32_t>(1 + rng() % 3)); return true;
 	default: return false;
 	}

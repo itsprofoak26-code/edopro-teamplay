@@ -286,8 +286,10 @@ static void Watchdog() {
 		const int now = frames;
 		same = now == last ? same + 1 : 0;
 		last = now;
-		if(same < 15) continue;
-		std::printf("HANG: no new frame for 15 seconds\n");
+		// Before the first frame it loads the card databases, which takes a while from a cold disk
+		const int limit = now ? 15 : 90;
+		if(same < limit) continue;
+		std::printf("HANG: no new frame for %d seconds\n", limit);
 		const auto me = GetCurrentThreadId();
 		const auto snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
 		THREADENTRY32 t{ sizeof(t) };

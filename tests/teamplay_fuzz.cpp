@@ -201,6 +201,7 @@ int main(int argc, char** argv) {
 		char pool; Card c; uint32_t set;
 		s >> pool >> c.d.code >> c.d.alias >> c.d.type >> c.d.level >> c.d.attribute >> c.d.race >> c.d.attack >> c.d.defense >> c.d.lscale >> c.d.rscale >> c.d.link_marker;
 		while(s >> set) c.sets.push_back(static_cast<uint16_t>(set));
+		card_type[c.d.code] = c.d.type;
 		if(pool == 'M' || pool == 'S') main_pool.push_back(c.d.code);
 		if(pool == 'S') staples.push_back(c.d.code);
 		if(pool == 'E') extra_pool.push_back(c.d.code);

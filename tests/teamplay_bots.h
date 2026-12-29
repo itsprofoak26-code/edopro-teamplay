@@ -37,7 +37,6 @@ static SOCKET LoopbackSocket(int family, int type, int protocol) {
 using namespace ygo;
 static std::vector<uint32_t> staples;
 static std::map<uint16_t, std::vector<uint32_t>> by_set;
-static std::map<uint32_t, uint32_t> card_type;
 static int failures = 0;
 static void Fail(const std::string& what) { ++failures; std::printf("  FAIL %s\n", what.c_str()); std::fflush(stdout); }
 
@@ -82,6 +81,8 @@ struct Room {
 	bool surrendering{ false }, left{ false };
 	bool team_out[4]{};
 	int waiting_out{ -1 };
+	bool rejected{ false };
+	bool quit_midway{ false }; // one team gives up while it is choosing cards; the host has to finish that for it
 	int dice_winner{ -1 }, rolls{}, first_pick{ -1 };
 	bool client_picks{ false }; // the real client answers for the first team when it wins the roll
 	std::vector<uint8_t> dice_seen;
@@ -129,8 +130,8 @@ struct Room {
 			++b.starts;
 			const uint8_t who = m[1];
 			b.team = who & 0xf;
-			if(teams > 2 && b.id == 1 && first_pick >= 0 && b.team != (1 / size + teams - first_pick) % teams)
-				Fail("team " + std::to_string(first_pick + 1) + " was picked to go first, but team " + std::to_string(1 / size + 1) + " is number " + std::to_string(b.team + 1) + " in the turn order");
+			if(teams > 2 && b.id == 1 && first_pick >= 0 && b.team != (b.type / size + teams - first_pick) % teams)
+				Fail("team " + std::to_string(first_pick + 1) + " was picked to go first, but team " + std::to_string(b.type / size + 1) + " is number " + std::to_string(b.team + 1) + " in the turn order");
 			if(b.id == Seats()) b.team = -1;
 			else if(teams > 2 && !(who & 0x20) ) Fail("start message without the three-team mark: " + std::to_string(who));
 			return;
@@ -159,14 +160,22 @@ struct Room {
 			else if(m[1] == TEAM_UNDO_NOTHING && !b.prompt.empty()) { answer(b.prompt.data(), teams, rng, 0, b.out); Answer(b); }
 			else if(m[1] == TEAM_UNDO_RESET) { if(b.id == Seats()) std::fill(std::begin(team_out), std::end(team_out), false); ++b.resets; b.prompt.clear(); if(b.id == Seats()) ++undos_done; }
 			return;
-		case MSG_RETRY: b.over = true; b.winner = -3; if(b.id == 0) ++retries; if(b.id == 0) { std::printf("  five answers rejected\n"); for(auto& h : history) std::printf("    %s\n", h.c_str()); } return; // five bad answers in a row: the host calls a draw
+		case MSG_RETRY: b.over = true; b.winner = -3; if(!rejected) { rejected = true; ++retries; std::printf("  five answers rejected\n"); for(auto& h : history) std::printf("    %s\n", h.c_str()); } return; // five bad answers in a row: the host calls a draw
 		default: break;
 		}
 		if(b.catching || b.team < 0 || !answer(m, teams, rng, 0, b.out)) return;
-		if(TeamIndex(m[1]) != b.team) { Fail("prompt " + std::to_string(m[0]) + " for team " + std::to_string(m[1]) + " sent to team " + std::to_string(b.team)); return; }
+		// A team that gave up leaves it to the next one to declare a card
+		if(TeamIndex(m[1]) != b.team && !(surrendering && m[0] == MSG_ANNOUNCE_CARD)) { Fail("prompt " + std::to_string(m[0]) + " for team " + std::to_string(m[1]) + " sent to team " + std::to_string(b.team)); return; }
 		const std::vector<uint8_t> now(m, m + len);
 		if(now == b.prompt) { if(++b.tries > 400) { Fail("stuck on message " + std::to_string(m[0])); b.gone = true; return; } answer(m, teams, rng, b.tries, b.out); }
 		else { b.tries = 0; b.prompt = now; ++prompts; }
+		if(quit_midway && !surrendering && teams > 2 && prompts > 40) {
+			static const uint8_t choosing[] = { MSG_SELECT_UNSELECT_CARD, MSG_SELECT_TRIBUTE, MSG_SELECT_SUM, MSG_SELECT_COUNTER, MSG_ANNOUNCE_RACE, MSG_ANNOUNCE_ATTRIB };
+			if(std::find(std::begin(choosing), std::end(choosing), m[0]) != std::end(choosing)) {
+				std::printf("  team %d gives up at question %d\n", b.team, m[0]);
+				surrendering = true; b.Send(CTOS_SURRENDER); return;
+			}
+		}
 		if(may_answer && !may_answer(b, m)) { b.held = true; return; }
 		// Once in a while an undo instead of an answer
 		if((m[0] == MSG_SELECT_IDLECMD || m[0] == MSG_SELECT_BATTLECMD) && prompts < limit && rng() % 15 == 0) { const uint8_t ask = 0; b.Send(CTOS_TEAM_UNDO, &ask, 1); ++undos_asked; return; }
@@ -204,7 +213,7 @@ struct Room {
 		case STOC_TEAM_DICE: Dice(b, d, len - 1); break;
 		case STOC_SELECT_TP: {
 			if(teams > 2) {
-				const int lobby_team = b.id % 100 / size;
+				const int lobby_team = b.type / size;
 				if(lobby_team != dice_winner) Fail("team " + std::to_string(lobby_team + 1) + " may pick, but team " + std::to_string(dice_winner + 1) + " won the roll");
 				if(client_picks && !dice_winner) break;
 				const uint8_t bad = static_cast<uint8_t>(teams); // no such team: must be ignored
@@ -291,7 +300,7 @@ struct Room {
 	}
 	bool Play(int leaver) {
 		for(auto& b : bots) { b.over = false; b.rematch = false; b.winner = -1; b.prompt.clear(); }
-		prompts = 0; surrendering = false; waiting_out = -1;
+		prompts = 0; rejected = false; surrendering = false; waiting_out = -1;
 		std::fill(std::begin(team_out), std::end(team_out), false);
 		const int before = bots[0].starts;
 		int next_out = teams - 1; // team that gives up next, once the duel has gone on for long enough
