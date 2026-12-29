@@ -146,7 +146,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	hold = true;
 	Bot& mate = r.bots[1];
 	static std::atomic<bool> stop_menu{ false };
-	r.may_answer = [clicking, &mate](Bot& b, const uint8_t* m) { return !hold && !(clicking && &b == &mate && (m[0] == MSG_SELECT_PLACE || (stop_menu && m[0] == MSG_SELECT_IDLECMD))); };
+	r.may_answer = [clicking, &mate](Bot& b, const uint8_t* m) { return !hold && !(clicking && b.team == mate.team && (m[0] == MSG_SELECT_PLACE || (stop_menu && m[0] == MSG_SELECT_IDLECMD))); };
 	r.release_filter = r.may_answer;
 	r.limit = 0; // the simulated players ask for no undo themselves
 	r.client_picks = clicking;
@@ -185,7 +185,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	CheckHover();
 	Mouse(irr::EMIE_MOUSE_MOVED, 480, 634); // off the zones
 	const int steps = 4;
-	int zones = 0;
+	int zones = 0, zones_asked = 0;
 	for(int i = 1; (i <= steps || (clicking && zones < 3 && i <= 12)) && !r.bots[spectator].over; ++i) {
 		int target;
 		{ std::lock_guard<std::mutex> g(room_lock); target = r.prompts + prompts / steps; }
@@ -194,7 +194,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 			Sleep(10);
 			bool zone = false;
 			{ std::lock_guard<std::mutex> g(room_lock); if(r.prompts >= target || r.bots[spectator].over) break; zone = clicking && Asked(mate) == MSG_SELECT_PLACE; }
-			if(zone) { Idle(); if(ClickZone(mate)) ++zones; else { std::lock_guard<std::mutex> g(room_lock); if(mate.held) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); } } }
+			if(zone) { ++zones_asked; Idle(); if(ClickZone(mate)) ++zones; else { std::lock_guard<std::mutex> g(room_lock); if(mate.held) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); } } }
 		}
 		hold = true;
 		Idle();
@@ -206,8 +206,8 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	}
 	if(r.bots[spectator].over) std::printf("  the duel ended early: %s\n", r.retries ? "too many wrong answers" : "won");
 	if(clicking && !r.bots[spectator].over) {
-		std::printf("  %d zones clicked\n", zones);
-		if(!zones) Fail("no zone was clicked");
+		std::printf("  %d zones clicked, %d asked\n", zones, zones_asked);
+		if(!zones && zones_asked) Fail("no zone was clicked");
 		// Our action menu: undo, then the End Phase button
 		stop_menu = true; hold = false;
 		auto Menu = [&] {

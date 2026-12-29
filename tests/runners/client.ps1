@@ -1,4 +1,4 @@
-param([int]$Teams=3,[int]$Size=2,[int]$Seed=1,[int]$Prompts=120,[string]$Mode='play',[switch]$Build,[int]$Wait=80,[int]$Lines=80,[string]$Dir='client1')
+param([int]$Teams=3,[int]$Size=2,[int]$Seed=1,[int]$Prompts=120,[string]$Mode='play',[switch]$Build,[int]$Wait=80,[int]$Lines=400,[string]$Dir='client1')
 $root=(Split-Path (Split-Path $PSScriptRoot)); $bin="$root\tests\bin"
 if($Build){ $r = & "$PSScriptRoot\host.ps1" -Build -Name teamplay_client_test -BuildOnly -Skip utils_gui.obj,joystick_wrapper.obj; $r; if("$r" -match 'build failed'){ return } }
 robocopy "$bin\rooms\client_base" "$bin\rooms\$Dir" /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
