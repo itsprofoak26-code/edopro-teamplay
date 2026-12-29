@@ -1,0 +1,96 @@
+# Builds the macOS version (Intel and Apple Silicon in one app), checks it on a real Mac and keeps it as an
+# artifact, which publish.ps1 packages. The client and the engine are cross-compiled with the tools and
+# libraries of the EDOPro project, like its own Mac builds.
+name: Mac
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch of the edopro and ygopro-core forks
+        default: teamplay
+  push:
+    branches: [multiway]
+    paths: ['.github/workflows/mac.yml', 'tools/mac/**']
+permissions:
+  contents: read
+env:
+  SOURCE_REF: ${{ inputs.ref || 'multiway' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, premake: x64, package: x64 }
+          - { arch: aarch64, premake: arm64, package: aarch64 }
+    env:
+      CC: /opt/cctools/bin/${{ matrix.arch }}-apple-darwin21.4-clang
+      CXX: /opt/cctools/bin/${{ matrix.arch }}-apple-darwin21.4-clang++
+      AR: /opt/cctools/bin/${{ matrix.arch }}-apple-darwin21.4-ar
+      LDFLAGS: /opt/cctools/clang/lib/clang/22/lib/darwin/libclang_rt.osx.a
+      OSXCROSS_NO_INCLUDE_PATH_WARNINGS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the sources
+        run: |
+          owner=https://github.com/${{ github.repository_owner }}
+          git clone -q --depth 1 -b "$SOURCE_REF" $owner/edopro.git edopro
+          rm -rf edopro/ocgcore
+          git clone -q --depth 1 -b "$SOURCE_REF" --recurse-submodules $owner/ygopro-core.git edopro/ocgcore
+          echo "edopro $(git -C edopro rev-parse HEAD), engine $(git -C edopro/ocgcore rev-parse HEAD)"
+      - name: Get the compiler and the libraries
+        run: |
+          curl -fsSL --retry 5 https://github.com/edo9300/cctools-build/releases/download/osxcross/cctools.tar.xz | sudo tar xJ -C /opt
+          echo "/opt/cctools/bin" >> $GITHUB_PATH
+          echo "/opt/cctools/clang/bin" >> $GITHUB_PATH
+          mkdir vcpkg && cd vcpkg
+          curl -fsSL --retry 5 -o installed.7z https://github.com/edo9300/edopro-vcpkg-cache/releases/latest/download/installed_${{ matrix.package }}-osx-cctools.7z
+          7z x installed.7z > /dev/null
+          cd ../edopro
+          TRAVIS_OS_NAME=linux ./travis/install-premake5.sh
+          curl -fsSLO --retry 5 https://raw.githubusercontent.com/ProjectIgnis/Distribution/master/fonts/NotoSansJP-Regular.otf
+      - name: Build
+        working-directory: edopro
+        run: |
+          version=$(tr -d '[:space:]' < ../TEAMPLAY_VERSION)
+          ./premake5 gmake2 --os=macosx --architecture=${{ matrix.premake }} --no-direct3d --no-core=true --vcpkg-root=../vcpkg \
+            --bundled-font=NotoSansJP-Regular.otf --sound=miniaudio --no-joystick=true --teamplay-version=$version \
+            --update-url=https://${{ github.repository_owner }}.github.io/teamplay-updates/check/mac/$version.json \
+            --discord=$(tr -d '[:space:]' < ../DISCORD_APP_ID)
+          make -Cbuild -j$(nproc) config=release_${{ matrix.premake }} CFLAGS=-Wno-deprecated CXXFLAGS=-Wno-deprecated ocgcoreshared ygoprodll
+          find bin -type f
+          mkdir ../out
+          cp bin/${{ matrix.premake }}/release/ygoprodll.app ../out/EDOPro
+          cp $(find bin -name 'libocgcore.dylib') ../out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: out
+  app:
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+      - name: Put the app together
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/${{ github.repository_owner }}/edopro/$SOURCE_REF/gframe/Info.plist
+          curl -fsSLO https://raw.githubusercontent.com/${{ github.repository_owner }}/edopro/$SOURCE_REF/gframe/ygopro.icns
+          app=game/EDOPro-TeamPlay.app/Contents
+          mkdir -p $app/MacOS $app/Resources
+          lipo -create -output $app/MacOS/EDOPro mac-x86_64/EDOPro mac-aarch64/EDOPro
+          lipo -create -output game/libocgcore.dylib mac-x86_64/libocgcore.dylib mac-aarch64/libocgcore.dylib
+          cp Info.plist $app/Info.plist
+          cp ygopro.icns $app/Resources/edopro.icns
+          chmod +x $app/MacOS/EDOPro
+          # Signed without an Apple account, which Apple Silicon needs to run anything at all
+          codesign --force -s - game/libocgcore.dylib
+          codesign --force -s - game/EDOPro-TeamPlay.app
+          codesign --verify --strict game/EDOPro-TeamPlay.app game/libocgcore.dylib
+          lipo -info $app/MacOS/EDOPro game/libocgcore.dylib
+          otool -L $app/MacOS/EDOPro
+          tar czf mac.tar.gz -C game .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: mac.tar.gz
