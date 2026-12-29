@@ -19,6 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: x86_64, premake: x64, package: x64 }
@@ -30,7 +31,7 @@ jobs:
       LDFLAGS: /opt/cctools/clang/lib/clang/22/lib/darwin/libclang_rt.osx.a
       OSXCROSS_NO_INCLUDE_PATH_WARNINGS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Get the sources
         run: |
           owner=https://github.com/${{ github.repository_owner }}
@@ -57,12 +58,12 @@ jobs:
             --bundled-font=NotoSansJP-Regular.otf --sound=miniaudio --no-joystick=true --teamplay-version=$version \
             --update-url=https://${{ github.repository_owner }}.github.io/teamplay-updates/check/mac/$version.json \
             --discord=$(tr -d '[:space:]' < ../DISCORD_APP_ID)
-          make -Cbuild -j$(nproc) config=release_${{ matrix.premake }} CFLAGS=-Wno-deprecated CXXFLAGS=-Wno-deprecated ocgcoreshared ygoprodll
+          make -k -Cbuild -j$(nproc) config=release_${{ matrix.premake }} CFLAGS=-Wno-deprecated CXXFLAGS=-Wno-deprecated ocgcoreshared ygoprodll
           find bin -type f
           mkdir ../out
           cp bin/${{ matrix.premake }}/release/ygoprodll.app ../out/EDOPro
           cp $(find bin -name 'libocgcore.dylib') ../out/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: mac-${{ matrix.arch }}
           path: out
@@ -70,8 +71,8 @@ jobs:
     needs: build
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
       - name: Put the app together
         run: |
           curl -fsSLO https://raw.githubusercontent.com/${{ github.repository_owner }}/edopro/$SOURCE_REF/gframe/Info.plist
@@ -90,7 +91,7 @@ jobs:
           lipo -info $app/MacOS/EDOPro game/libocgcore.dylib
           otool -L $app/MacOS/EDOPro
           tar czf mac.tar.gz -C game .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: mac
           path: mac.tar.gz
