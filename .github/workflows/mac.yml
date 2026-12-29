@@ -95,3 +95,32 @@ jobs:
         with:
           name: mac
           path: mac.tar.gz
+      # The rules, on both kinds of Mac
+      - name: Test the engine
+        run: |
+          git clone -q --depth 1 -b $SOURCE_REF https://github.com/${{ github.repository_owner }}/ygopro-core ocgcore
+          for arch in arm64 x86_64; do
+            for t in core choice linger lock practice multiway; do
+              clang++ -arch $arch -std=c++17 -w -I tests/compat -I ocgcore tests/teamplay_${t}_test.cpp -o ${t}_$arch
+              echo "== $t on $arch"; arch -$arch ./${t}_$arch game/libocgcore.dylib > out.txt 2>&1 && tail -1 out.txt || { tail -40 out.txt; bad=1; }
+            done
+          done
+          [ -z "$bad" ]
+      # Starts the real app with the files of the newest release beside it
+      - name: Start the game
+        run: |
+          curl -fsSL -o win.zip "$(curl -fsSL https://${{ github.repository_owner }}.github.io/teamplay-updates/latest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["install"])')"
+          mkdir play && unzip -q win.zip -d play && cp -R game/ play/EDOPro-TeamPlay/
+          cd play/EDOPro-TeamPlay && rm -f ygoprodll.exe ocgcore.dll
+          open ./EDOPro-TeamPlay.app
+          sleep 45; screencapture -x ../../start.png || true
+          sleep 45; screencapture -x ../../later.png || true
+          ls; cat error.log 2>/dev/null | tail -30 || true
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null || true
+          cat ~/Library/Logs/DiagnosticReports/EDOPro*.ips 2>/dev/null | head -c 12000 || true
+          pgrep -lf EDOPro-TeamPlay.app
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: screenshots
+          path: "*.png"

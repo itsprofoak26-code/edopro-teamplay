@@ -108,7 +108,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	Wait(400);
 	OnMain([&] {
 		if(mainGame->cbHostMode->getSelected() != Game::HOST_MODE_TEAM_PLAY) Fail("Team Play is not the default mode");
-		if(teams > 2) mainGame->cbHostMode->setSelected(Game::HOST_MODE_THREE_WAY);
+		if(teams > 2) mainGame->cbHostMode->setSelected(teams == 4 ? Game::HOST_MODE_FOUR_WAY : Game::HOST_MODE_THREE_WAY);
 		irr::SEvent e{}; e.EventType = irr::EET_GUI_EVENT; e.GUIEvent.Caller = mainGame->cbHostMode; e.GUIEvent.EventType = irr::gui::EGET_COMBO_BOX_CHANGED;
 		mainGame->device->postEventFromUser(e);
 		mainGame->ebTeam1->setText(std::to_wstring(size).data());
@@ -149,7 +149,25 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	r.may_answer = [clicking, &mate](Bot& b, const uint8_t* m) { return !hold && !(clicking && &b == &mate && (m[0] == MSG_SELECT_PLACE || (stop_menu && m[0] == MSG_SELECT_IDLECMD))); };
 	r.release_filter = r.may_answer;
 	r.limit = 0; // the simulated players ask for no undo themselves
+	r.client_picks = clicking;
 	if(!Click(mainGame->btnHostPrepStart, "Start")) return;
+	if(teams > 2) {
+		Wait(500); Shot("04_dice_rolling");
+		// Every teammate of the winner is asked; the duel starts with the first answer
+		for(int t = 0; t < 300; ++t) {
+			bool started = false; OnMain([&] { started = mainGame->dInfo.isStarted; });
+			if(started) break;
+			if(Shown(mainGame->wFTSelect) && clicking) {
+				Wait(400); Shot("04_dice_pick");
+				const int pick = seed % teams;
+				{ std::lock_guard<std::mutex> g(room_lock); r.first_pick = pick; }
+				Click(mainGame->btnFirstTeam[pick], "who goes first");
+				break;
+			}
+			if(t == 12) Shot("04_dice_result");
+			Wait(50);
+		}
+	}
 	if(!WaitFor([] { return mainGame->dInfo.isInDuel; }, 8000, "the duel")) return;
 	if(teams == 2) { // rock-paper-scissors and who goes first
 		for(int t = 0; t < 100; ++t) {

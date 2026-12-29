@@ -2,9 +2,12 @@ $s=$PSScriptRoot
 $b=@((Start-Job {param($s) & "$s\host.ps1" -Build -BuildOnly} -ArgumentList $s),(Start-Job {param($s) & "$s\host.ps1" -Build -BuildOnly -Name teamplay_client_test -Skip utils_gui.obj,joystick_wrapper.obj} -ArgumentList $s),(Start-Job {param($s) & "$s\fuzz.ps1" -Build -Jobs 1 -Count 1 -Teams 3 -Lines 3} -ArgumentList $s))
 $null=$b|Wait-Job -Timeout 200; $o=$b|Receive-Job; $o|Select-Object -Last 8; if("$o" -match 'failed|error C'){return}
 "--- client"; & "$s\clients.ps1" -Prompts 60 -Runs '3,2,51,click;3,2,52,play;2,2,53,click;3,2,54,observe;3,3,55,click;3,1,56,observe' | Select-String '===|FAIL|PASS|TIMED|undo:|CRASH|HANG|cpp|DIFF|zones clicked|ended'
+& "$s\clients.ps1" -Prompts 60 -Runs '4,2,61,click;4,2,62,play;4,3,63,click;4,2,64,observe;4,1,65,observe' | Select-String '===|FAIL|PASS|TIMED|undo:|CRASH|HANG|cpp|DIFF|zones clicked|ended'
 "--- host, engine, random duels"
-$j=foreach($x in @(3,2),@(3,1),@(3,3),@(2,2),@(2,3)){ Start-Job {param($s,$t,$d) "host $t teams of $d"; & "$s\host.ps1" -Teams $t -Duelists $d -Rooms 1 -First (3000+$t*100+$d) -Wait 90 -Lines 12} -ArgumentList $s,$x[0],$x[1] }
+$j=foreach($x in @(3,2),@(3,1),@(3,3),@(4,1),@(4,2),@(4,3),@(2,2),@(2,3)){ Start-Job {param($s,$t,$d) "host $t teams of $d"; & "$s\host.ps1" -Teams $t -Duelists $d -Rooms 1 -First (3000+$t*100+$d) -Wait 90 -Lines 12} -ArgumentList $s,$x[0],$x[1] }
 $j+=Start-Job {param($s) "2-team duels against v18"; & "$s\fuzz.ps1" -Teams 2 -Jobs 3 -Count 5 -First 7000 -Compare 'symbols\v18\ocgcore.dll' -Lines 30} -ArgumentList $s
 $j+=Start-Job {param($s) "3-team duels"; & "$s\fuzz.ps1" -Teams 3 -Jobs 3 -Count 4 -First 7000 -Lines 30} -ArgumentList $s
+$null=$j|Wait-Job -Timeout 130; $j|Receive-Job; $j|Remove-Job -Force; $j=@()
+$j+=Start-Job {param($s) "4-team duels"; & "$s\fuzz.ps1" -Teams 4 -Jobs 3 -Count 3 -First 7000 -Lines 30} -ArgumentList $s
 $j+=Start-Job {param($s) "suites"; & "$s\suites.ps1" -Names core,choice,linger,lock,practice,multiway -Lines 2} -ArgumentList $s
 $null=$j|Wait-Job -Timeout 130; $j|Receive-Job; $j|Remove-Job -Force

@@ -1,4 +1,4 @@
-// Headless test of the 3-way rules: three teams (A, B, C = 8, 9, 10) of two duelists.
+// Headless test of the 3-way and 4-way rules: teams A, B, C (and D) = 8, 9, 10 (and 11) of two duelists.
 // Turn order, first attacks, battle tokens, response order, elimination, and which opponents a card affects.
 // Build/run: see tests/run_core_test.ps1
 #define _CRT_SECURE_NO_WARNINGS
@@ -57,6 +57,7 @@ function c3001.initial_effect(c)
 	ign(13,function(e,tp) Duel.Recover(tp,Duel.GetFieldGroupCount(tp,0,LOCATION_MZONE)>Duel.GetFieldGroupCount(tp,LOCATION_MZONE,0) and 1 or 2,0x40) end)
 	ign(14,function(e,tp) Duel.Recover(tp,Duel.GetLP(tp)<Duel.GetLP(1-tp) and 1 or 2,0x40) end)
 	ign(12,function(e,tp) Duel.SelectDisableField(tp,1,0x4,0x4,0) end)
+	ign(15,function(e,tp) Duel.SelectDisableField(tp,1,0x4,0x4,0,true) end)
 end
 )lua";
 static const char SCRIPT_3002[] = R"lua(
@@ -102,7 +103,7 @@ static void log_handler(void*, const char* str, int type) {
 	if(type == OCG_LOG_TYPE_ERROR) { std::printf("  [core error] %s\n", str); ++failures; }
 }
 
-struct Board { int team; uint32_t code; };
+struct Board { int team; uint32_t code; int seq = -1; };
 struct Game {
 	OCG_Duel duel = nullptr;
 	std::vector<std::string> log;   // everything that happened, teams as letters
@@ -117,24 +118,26 @@ struct Game {
 	uint32_t choices = 0;           // cards offered at the last card selection
 	int winner = -1;
 	static char letter(int team) { return team >= 8 && team <= 11 ? static_cast<char>('A' + team - 8) : '?'; }
-	explicit Game(const std::vector<Board>& board, int deck_c = 40) {
+	int teams;
+	std::map<int, int> blocked; // zones not offered at the last zone selection, by team
+	explicit Game(const std::vector<Board>& board, int deck_c = 40, int team_count = 3) : teams(team_count) {
 		OCG_DuelOptions o{};
 		o.seed[0] = 9; o.seed[1] = 10; o.seed[2] = 11; o.seed[3] = 12;
 		o.flags = DUEL_MODE_MR5 | DUEL_TEAM_PLAY;
 		o.team1 = { 8000, 5, 1 }; o.team2 = { 8000, 5, 1 };
 		o.cardReader = card_reader; o.scriptReader = script_reader; o.logHandler = log_handler;
 		pCreateDuel(&duel, &o);
-		CHECK(pSetTeamCount(duel, 3), "the duel must accept three teams");
+		CHECK(pSetTeamCount(duel, static_cast<uint8_t>(teams)), "the duel must accept %d teams", teams);
 		OCG_NewCardInfo ci{};
 		ci.pos = POS_FACEDOWN_DEFENSE; ci.loc = LOCATION_DECK;
-		for(uint8_t t = 0; t < 3; ++t)
+		for(uint8_t t = 0; t < teams; ++t)
 			for(uint8_t d = 0; d < 2; ++d) {
 				ci.team = ci.con = t; ci.duelist = d; ci.code = 1000 + 10 * t + d;
 				for(int i = 0; i < (t == 2 ? deck_c : 40); ++i) pNewCard(duel, &ci);
 			}
 		ci.duelist = 0; ci.loc = LOCATION_MZONE; ci.pos = POS_FACEUP_ATTACK;
-		int seq[3] = { 0, 0, 0 };
-		for(auto& b : board) { ci.team = ci.con = static_cast<uint8_t>(b.team); ci.code = b.code; ci.seq = seq[b.team]++; pNewCard(duel, &ci); }
+		int seq[4] = {};
+		for(auto& b : board) { ci.team = ci.con = static_cast<uint8_t>(b.team); ci.code = b.code; ci.seq = b.seq >= 0 ? b.seq : seq[b.team]++; pNewCard(duel, &ci); }
 		pStartDuel(duel);
 		run();
 	}
@@ -202,6 +205,16 @@ struct Game {
 					pSetResponse(duel, r.data(), static_cast<uint32_t>(r.size() * 4)); break;
 				}
 				case MSG_SELECT_POSITION: put(POS_FACEUP_ATTACK); break;
+				case MSG_SELECT_PLACE: case MSG_SELECT_DISFIELD: {
+					blocked.clear(); uint8_t pick[3] = {};
+					const int n = d[6];
+					for(int i = 0; i < n; ++i) {
+						uint16_t mask; std::memcpy(&mask, d + 8 + i * 3, 2);
+						blocked[d[7 + i * 3] - 8] = mask;
+						for(uint8_t z = 0; z < 7 && !pick[1]; ++z) if(!(mask & (1 << z))) { pick[0] = d[7 + i * 3]; pick[1] = LOCATION_MZONE; pick[2] = z; }
+					}
+					pSetResponse(duel, pick, 3); break;
+				}
 				default:
 					if(m[0] >= MSG_SELECT_EFFECTYN && m[0] <= MSG_SELECT_UNSELECT_CARD) { std::printf("  FAIL: unhandled prompt %u\n", m[0]); ++failures; return; }
 				}
@@ -227,7 +240,7 @@ struct Game {
 	void end_turn() { if(at) { put(at == MSG_SELECT_IDLECMD ? 7 : 3); run(); } }
 	void show(const char* what) const { std::printf("  %s:", what); for(auto& l : log) std::printf(" [%s]", l.c_str()); if(!asked.empty()) std::printf(" asked %s", asked.c_str()); std::printf("\n"); }
 };
-enum { A, B, C };
+enum { A, B, C, D };
 
 int main(int argc, char** argv) {
 	HMODULE lib = LoadLibraryA(argc > 1 ? argv[1] : "ocgcore.dll");
@@ -400,6 +413,86 @@ int main(int argc, char** argv) {
 		CHECK(g.count("recover B 1") == 1, "still there in B's turn");
 		g.end_turn(); g.use(10);
 		CHECK(g.count("recover C 2") == 1, "over after B's turn");
+	}
+	std::printf("== four teams\n");
+	{
+		Game g({ { A, 3001 } }, 40, 4);
+		for(int t : { A, B, C, D }) CHECK(g.cards(t, LOCATION_HAND) == 10, "team %c starts with %d cards, not 5 each", 'A' + t, g.cards(t, LOCATION_HAND));
+		std::string order;
+		for(int i = 0; i < 9; ++i) { order += Game::letter(g.player); g.end_turn(); }
+		CHECK(order == "ABCDABCDA", "turn order was %s", order.c_str());
+	}
+	{
+		Game g({ { A, 3001 }, { A, 3002 }, { B, 3002 }, { C, 3002 }, { D, 3002 } }, 40, 4);
+		g.use(1);
+		CHECK(g.asked.substr(0, 4) == "DCBA", "after A's card: D, C, B, A; was %s", g.asked.c_str());
+	}
+	{
+		Game g({ { A, 3001 }, { A, 3002 }, { B, 3002 }, { C, 3002 }, { D, 3002 } }, 40, 4);
+		g.responses[C] = 1;
+		g.use(1);
+		CHECK(g.asked.substr(0, 7) == "DC*BADC", "D passes, C responds: B, A, D, C; was %s", g.asked.c_str());
+	}
+	{
+		// First attacks, and a token for each attacked team
+		Game g({ { A, 1000 }, { B, 1010 }, { C, 1020 }, { D, 1030 } }, 40, 4);
+		CHECK(!g.bp, "A must not attack on the first turn");
+		g.end_turn(); g.battle(); g.attack(-1);
+		CHECK(g.attack_options.empty() && g.count("attack B on A") == 1, "B can only attack A");
+		g.log.clear(); g.end_turn();
+		CHECK(g.count("token A on") == 1, "A gets a token");
+		g.battle(); g.attack(1); // A (token) and B are both empty now
+		CHECK(g.attack_options.empty() && g.count("damage B 1000") == 1, "C can only attack B: A has a token, D had no turn yet");
+		g.log.clear(); g.end_turn();
+		CHECK(g.count("token B on") == 1, "B gets a token");
+		g.battle(); g.attack(2);
+		CHECK(g.attack_options.empty() && g.count("attack D on C") == 1, "D can only attack C, as A and B have tokens");
+		g.log.clear(); g.end_turn();
+		CHECK(g.count("token C on") == 1 && g.count("token A off") == 0, "C gets a token, A keeps its own");
+		g.log.clear(); g.end_turn();
+		CHECK(g.count("token A off") == 1 && g.count("token B off") == 0, "A's token ends when B's turn starts");
+		g.log.clear(); g.end_turn();
+		CHECK(g.count("token B off") == 1 && g.count("token C off") == 0, "B's token ends when C's turn starts");
+		g.log.clear(); g.end_turn();
+		CHECK(g.count("token C off") == 1, "C's token ends when D's turn starts");
+	}
+	{
+		Game g({ { A, 3001 }, { B, 1010 }, { C, 1020 }, { D, 1030 } }, 40, 4);
+		g.use(1);
+		CHECK(g.count("damage B 500") == 1 && g.count("damage C 500") == 1 && g.count("damage D 500") == 1, "all three opponents take 500");
+		g.use(7);
+		CHECK(g.count("recover A 3000") == 1, "100 for each of the 30 cards in the opponents' hands");
+		g.use(6);
+		CHECK(g.choices == 3 && g.cards(B, LOCATION_MZONE) + g.cards(C, LOCATION_MZONE) + g.cards(D, LOCATION_MZONE) == 2, "one target among three teams");
+		g.use(5);
+		CHECK(g.cards(B, LOCATION_MZONE) + g.cards(C, LOCATION_MZONE) + g.cards(D, LOCATION_MZONE) == 0, "all monsters of three teams");
+	}
+	{
+		// Neighbours share an Extra Monster Zone, opposite teams share none
+		Game empty({ { A, 3001 } }, 40, 4);
+		empty.use(15);
+		CHECK(empty.blocked.size() == 4, "zones of 4 teams must be offered (%d)", static_cast<int>(empty.blocked.size()));
+		for(int t : { A, B, C, D }) for(int z : { 5, 6 }) {
+			Game g({ { A, 3001 }, { t, 1000, z } }, 40, 4);
+			g.use(15);
+			const int other = z == 5 ? (t + 1) % 4 : (t + 3) % 4;
+			for(int u : { A, B, C, D }) for(int y : { 5, 6 }) {
+				const bool taken = (u == t && y == z) || (u == other && y == 11 - z);
+				CHECK(!(g.blocked[u] & (1 << y)) == !taken, "%c in zone %d: zone %d of %c is %s", 'A' + t, z, y, 'A' + u, taken ? "still open" : "blocked");
+			}
+		}
+	}
+	{
+		// Out one by one; the turn order and the attacks close up
+		Game g({ { A, 3001 }, { B, 3001 }, { C, 3001 }, { D, 3001 } }, 40, 4);
+		g.use(3);
+		CHECK(g.count("out B 1") == 1 && g.winner < 0, "B is out");
+		g.end_turn(); CHECK(g.player == 10, "C follows A");
+		g.use(3);
+		CHECK(g.count("out D 1") == 1 && g.winner < 0, "D is out");
+		g.end_turn(); CHECK(g.player == 8, "A follows C");
+		g.use(3);
+		CHECK(g.winner == 8, "A is the last team (winner %d)", g.winner);
 	}
 	std::printf(failures ? "FAILED (%d)\n" : "PASSED\n", failures);
 	return failures ? 1 : 0;

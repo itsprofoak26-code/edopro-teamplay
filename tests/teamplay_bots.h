@@ -42,6 +42,7 @@ static int failures = 0;
 static void Fail(const std::string& what) { ++failures; std::printf("  FAIL %s\n", what.c_str()); std::fflush(stdout); }
 
 struct Bot {
+	int rolls{};
 	SOCKET s{ INVALID_SOCKET };
 	int id{}, type{ -1 }, team{ -1 };          // team in this duel, from MSG_START
 	bool open{ false }, catching{ false }, over{ false }, gone{ false }, rematch{ false }, ready{ false }, held{ false };
@@ -81,6 +82,9 @@ struct Room {
 	bool surrendering{ false }, left{ false };
 	bool team_out[4]{};
 	int waiting_out{ -1 };
+	int dice_winner{ -1 }, rolls{}, first_pick{ -1 };
+	bool client_picks{ false }; // the real client answers for the first team when it wins the roll
+	std::vector<uint8_t> dice_seen;
 	int limit;
 	std::function<bool(Bot&, const uint8_t*)> may_answer; // unset: always
 	std::function<bool(Bot&, const uint8_t*)> release_filter;
@@ -105,7 +109,14 @@ struct Room {
 		b.Send(CTOS_UPDATE_DECK, buf.data(), buf.size() * 4);
 	}
 	int TeamIndex(uint8_t raw) const { return teams > 2 ? raw - 8 : raw; }
-	void Answer(Bot& b) { b.held = false; b.Send(CTOS_RESPONSE, b.out.data(), b.out.size()); }
+	// The last answers, to see what the host did not accept
+	std::deque<std::string> history;
+	void Note(const Bot& b, const char* what, const std::vector<uint8_t>& data) {
+		std::string s = "bot " + std::to_string(b.id) + " (team " + std::to_string(b.team) + ", try " + std::to_string(b.tries) + ") " + what;
+		for(size_t i = 0; i < data.size() && i < 260; ++i) s += " " + std::to_string(data[i]);
+		history.push_back(s); if(history.size() > 14) history.pop_front();
+	}
+	void Answer(Bot& b) { Note(b, "asked", b.prompt); Note(b, "answers", b.out); b.held = false; b.Send(CTOS_RESPONSE, b.out.data(), b.out.size()); }
 	// Answers what may_answer kept back
 	void Release() {
 		for(auto& b : bots)
@@ -118,6 +129,8 @@ struct Room {
 			++b.starts;
 			const uint8_t who = m[1];
 			b.team = who & 0xf;
+			if(teams > 2 && b.id == 1 && first_pick >= 0 && b.team != (1 / size + teams - first_pick) % teams)
+				Fail("team " + std::to_string(first_pick + 1) + " was picked to go first, but team " + std::to_string(1 / size + 1) + " is number " + std::to_string(b.team + 1) + " in the turn order");
 			if(b.id == Seats()) b.team = -1;
 			else if(teams > 2 && !(who & 0x20) ) Fail("start message without the three-team mark: " + std::to_string(who));
 			return;
@@ -146,7 +159,7 @@ struct Room {
 			else if(m[1] == TEAM_UNDO_NOTHING && !b.prompt.empty()) { answer(b.prompt.data(), teams, rng, 0, b.out); Answer(b); }
 			else if(m[1] == TEAM_UNDO_RESET) { if(b.id == Seats()) std::fill(std::begin(team_out), std::end(team_out), false); ++b.resets; b.prompt.clear(); if(b.id == Seats()) ++undos_done; }
 			return;
-		case MSG_RETRY: b.over = true; b.winner = -3; if(b.id == 0) ++retries; return; // five bad answers in a row: the host calls a draw
+		case MSG_RETRY: b.over = true; b.winner = -3; if(b.id == 0) ++retries; if(b.id == 0) { std::printf("  five answers rejected\n"); for(auto& h : history) std::printf("    %s\n", h.c_str()); } return; // five bad answers in a row: the host calls a draw
 		default: break;
 		}
 		if(b.catching || b.team < 0 || !answer(m, teams, rng, 0, b.out)) return;
@@ -159,6 +172,26 @@ struct Room {
 		if((m[0] == MSG_SELECT_IDLECMD || m[0] == MSG_SELECT_BATTLECMD) && prompts < limit && rng() % 15 == 0) { const uint8_t ask = 0; b.Send(CTOS_TEAM_UNDO, &ask, 1); ++undos_asked; return; }
 		Answer(b);
 	}
+	// Everybody sees the same roll; the highest one wins, and only teams that share it roll again
+	void Dice(Bot& b, const uint8_t* d, size_t len) {
+		const std::vector<uint8_t> packet(d, d + len);
+		if(++b.rolls > rolls) { // the first one to hear of this roll
+			rolls = b.rolls; dice_seen = packet; first_pick = -1;
+			const int rounds = d[1];
+			if(d[0] != teams || rounds < 1 || len != 3u + rounds * teams) { Fail("malformed dice message"); return; }
+			std::vector<bool> in(teams, true);
+			for(int r = 0; r < rounds; ++r) {
+				const uint8_t* roll = d + 2 + r * teams;
+				int best = 0, count = 0;
+				for(int t = 0; t < teams; ++t) { if(in[t] ? roll[t] < 1 || roll[t] > 6 : roll[t] != 0) Fail("wrong roll " + std::to_string(roll[t]) + " in round " + std::to_string(r + 1)); best = std::max<int>(best, roll[t]); }
+				for(int t = 0; t < teams; ++t) { in[t] = roll[t] == best; count += in[t]; }
+				if((count == 1) != (r == rounds - 1)) Fail("the roll ended at the wrong time");
+			}
+			dice_winner = d[len - 1];
+			if(dice_winner >= teams || !in[dice_winner]) Fail("the wrong team won the roll");
+			std::printf("  dice:"); for(int i = 0; i < rounds * teams; ++i) std::printf("%s%d", i % teams ? " " : i ? " | " : " ", d[2 + i]); std::printf(" -> team %d picks\n", dice_winner + 1);
+		} else if(packet != dice_seen) Fail("players saw different dice");
+	}
 	void Packet(Bot& b, const uint8_t* p, size_t len) {
 		const uint8_t* d = p + 1;
 		switch(p[0]) {
@@ -168,7 +201,20 @@ struct Room {
 		case STOC_ERROR_MSG: ++b.errors; Fail("bot " + std::to_string(b.id) + " got error " + std::to_string(d[0]) + " code " + std::to_string(len >= 9 ? *reinterpret_cast<const uint32_t*>(d + 4) : 0)); break;
 		case STOC_REMATCH: b.rematch = true; break;
 		case STOC_SELECT_HAND: { CTOS_HandResult r{ static_cast<uint8_t>(1 + rng() % 3) }; b.Send(CTOS_HAND_RESULT, &r, sizeof(r)); break; }
-		case STOC_SELECT_TP: { CTOS_TPResult r{ static_cast<uint8_t>(rng() % 2) }; b.Send(CTOS_TP_RESULT, &r, sizeof(r)); break; }
+		case STOC_TEAM_DICE: Dice(b, d, len - 1); break;
+		case STOC_SELECT_TP: {
+			if(teams > 2) {
+				const int lobby_team = b.id % 100 / size;
+				if(lobby_team != dice_winner) Fail("team " + std::to_string(lobby_team + 1) + " may pick, but team " + std::to_string(dice_winner + 1) + " won the roll");
+				if(client_picks && !dice_winner) break;
+				const uint8_t bad = static_cast<uint8_t>(teams); // no such team: must be ignored
+				b.Send(CTOS_TP_RESULT, &bad, 1);
+				CTOS_TPResult r{ static_cast<uint8_t>(rng() % teams) };
+				if(first_pick < 0) first_pick = r.res;
+				else r.res = static_cast<uint8_t>(first_pick); // teammates agree, so that it does not matter who is first
+				b.Send(CTOS_TP_RESULT, &r, sizeof(r)); break;
+			}
+			CTOS_TPResult r{ static_cast<uint8_t>(rng() % 2) }; b.Send(CTOS_TP_RESULT, &r, sizeof(r)); break; }
 		default: break;
 		}
 	}
