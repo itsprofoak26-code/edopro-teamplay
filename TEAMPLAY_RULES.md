@@ -1,4 +1,4 @@
-# Team Play Mode — Rules (draft v0.4)
+# Team Play Mode — Rules (draft v0.5)
 
 A team mode where **all teammates are active at the same time**. Teams have 1 to 3 duelists
 (2v2, 3v3, 3v2, ...). The rules engine still sees two players (team 0 and team 1); each team's
@@ -201,6 +201,46 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 
 - A team loses when its shared LP reaches 0.
 - A team loses when **any** of its duelists must draw from an empty Deck.
+
+## Three teams (3-way)
+
+Three teams of 1 to 3 duelists on one field. Everything else in this document still applies, with
+"the opponent" meaning every opposing team. Four teams are not built yet.
+
+**Hosting.** Choose *3-way* in the Mode menu. All teams have the same size. The first team is drawn
+at random, and turns go clockwise. There are no WindBots.
+
+**Board.** A triangle: your team at the bottom, the next team at the upper left, the one after it at
+the upper right. Each team has 5 Monster Zones, 5 Spell & Trap Zones and a Field Zone. Each of the 3
+Extra Monster Zones is shared by the two teams next to it. A panel shows each team's LP, duelists,
+time, turn and Battle Token.
+
+**Attacks**
+- You can only attack a team that has already had a turn.
+- You can attack a team directly when it controls no monsters and has no Battle Token.
+- **Battle Token:** a team that was attacked (even if the attack was negated) gets one at the end of
+  that turn. It stops every direct attack on that team, but not attacks on its monsters and not
+  effect damage. It is lost when the attacker's next turn starts.
+
+**Responses.** Going backwards in turn order from whoever acted last. The chain resolves once every
+team has passed in a row.
+
+**Effects**
+- An effect that reacts to something hits only the team that did it. Other effects hit every
+  opposing team; amounts are added up, and what you gain you gain once.
+- Conditions are checked for each team separately. "Target 1 card" is one card in total.
+- "Your opponent's next turn" is the next turn of any opposing team.
+- Cards tributed for a cost all come from one team.
+
+**Leaving the duel**
+- A team is out at 0 LP, or when one of its duelists cannot draw. Its cards leave without
+  triggering anything. The last team left wins.
+- Surrendering or running out of time takes your whole team out. If one duelist disconnects, the
+  teammates play on; when all have left, the team is out.
+- A duelist who is out may leave, except the host: the duel runs in the host's game.
+- After a duel somebody left, the room closes instead of asking for a rematch.
+
+**Undo** needs a yes from every opposing team still in the duel.
 
 ## Architecture (Option B)
 

@@ -26,6 +26,7 @@ This repo holds the rules, scripts and tests. The source trees are separate chec
 .\build.ps1                        # Debug build, copied into run/
 .\build.ps1 -Release               # Release build
 powershell -ExecutionPolicy Bypass -File .\tests\run_core_test.ps1   # headless rules tests
+.\tests\runners\all.ps1             # after a Release build: game client, host and random duels (needs tests/bin set up)
 ```
 
 ## Licence

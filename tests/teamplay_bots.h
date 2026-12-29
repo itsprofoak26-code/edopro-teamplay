@@ -1,0 +1,299 @@
+// Simulated duelists that talk to the real LAN host over loopback, and the room they play in
+#ifndef TEAMPLAY_BOTS_H
+#define TEAMPLAY_BOTS_H
+#include "config.h"
+#include "netserver.h"
+#include "generic_duel.h"
+#include "game.h"
+#include "game_config.h"
+#include "data_manager.h"
+#include "deck_manager.h"
+#include "dllinterface.h"
+#include "cli_args.h"
+#include "epro_thread.h"
+#include "utils.h"
+#include "common.h"
+#include <event2/thread.h>
+#include <chrono>
+#include <cstdio>
+#include <deque>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include "teamplay_answers.h"
+#include <functional>
+// The host listens on this computer only and is not announced on the network
+static SOCKET LoopbackSocket(int family, int type, int protocol) {
+	if(family != AF_INET || type != SOCK_STREAM)
+		return INVALID_SOCKET;
+	return ::socket(family, type, protocol);
+}
+#undef INADDR_ANY
+#define INADDR_ANY INADDR_LOOPBACK
+#define socket(a, b, c) LoopbackSocket(a, b, c)
+#include "netserver.cpp"
+#undef socket
+
+using namespace ygo;
+static std::vector<uint32_t> staples;
+static std::map<uint16_t, std::vector<uint32_t>> by_set;
+static std::map<uint32_t, uint32_t> card_type;
+static int failures = 0;
+static void Fail(const std::string& what) { ++failures; std::printf("  FAIL %s\n", what.c_str()); std::fflush(stdout); }
+
+struct Bot {
+	SOCKET s{ INVALID_SOCKET };
+	int id{}, type{ -1 }, team{ -1 };          // team in this duel, from MSG_START
+	bool open{ false }, catching{ false }, over{ false }, gone{ false }, rematch{ false }, ready{ false }, held{ false };
+	std::vector<uint8_t> in, prompt, out;
+	int tries{}, starts{}, resets{}, errors{};
+	int winner{ -1 };
+	std::map<int, int> seen;
+	void Send(uint8_t proto, const void* data = nullptr, size_t len = 0) {
+		std::vector<uint8_t> b(3 + len);
+		const uint16_t n = static_cast<uint16_t>(len + 1);
+		std::memcpy(b.data(), &n, 2); b[2] = proto;
+		if(len) std::memcpy(&b[3], data, len);
+		if(open) ::send(s, reinterpret_cast<const char*>(b.data()), static_cast<int>(b.size()), 0);
+	}
+	bool Connect(uint16_t port) {
+		s = ::socket(AF_INET, SOCK_STREAM, 0);
+		sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		if(::connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a))) return false;
+		u_long on = 1; ::ioctlsocket(s, FIONBIO, &on);
+		open = true;
+		CTOS_PlayerInfo info{};
+		const auto name = "Bot" + std::to_string(id);
+		for(size_t i = 0; i < name.size(); ++i) info.name[i] = name[i];
+		Send(CTOS_PLAYER_INFO, &info, sizeof(info));
+		return true;
+	}
+	void Close() { if(s != INVALID_SOCKET) ::closesocket(s); s = INVALID_SOCKET; open = false; }
+};
+
+struct Room {
+	int teams, size;
+	uint32_t seed;
+	std::mt19937 rng;
+	std::vector<Bot> bots;
+	int prompts{}, retries{}, undos_asked{}, undos_done{}, undos_rejected{}, outs{}, tokens{}, leaks{}, races{};
+	int answered_total{};
+	bool surrendering{ false }, left{ false };
+	bool team_out[4]{};
+	int waiting_out{ -1 };
+	int limit;
+	std::function<bool(Bot&, const uint8_t*)> may_answer; // unset: always
+	std::function<bool(Bot&, const uint8_t*)> release_filter;
+	explicit Room(int t, int d, uint32_t sd) : teams(t), size(d), seed(sd), rng(sd), bots(t * d + 1), limit(300) {}
+	int Seats() const { return teams * size; }
+	void Deck(Bot& b) {
+		std::vector<uint16_t> sets;
+		for(auto& s : by_set) if(s.second.size() >= 8) sets.push_back(s.first);
+		const uint16_t themes[2] = { sets[rng() % sets.size()], sets[rng() % sets.size()] };
+		std::vector<uint32_t> cards; int n_main = 0, n_extra = 0;
+		for(int guard = 0; guard < 400 && n_main < 28; ++guard) {
+			auto& pool = by_set[themes[rng() % 2]];
+			const auto code = pool[rng() % pool.size()];
+			const bool extra = card_type[code] & (TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK);
+			if(extra && n_extra >= 10) continue;
+			cards.push_back(code); ++(extra ? n_extra : n_main);
+		}
+		for(; n_main < 40; ++n_main) cards.push_back(staples[rng() % staples.size()]);
+		for(; n_extra < 15; ++n_extra) cards.push_back(extra_pool[rng() % extra_pool.size()]);
+		std::vector<uint32_t> buf{ static_cast<uint32_t>(cards.size()), 0u };
+		buf.insert(buf.end(), cards.begin(), cards.end());
+		b.Send(CTOS_UPDATE_DECK, buf.data(), buf.size() * 4);
+	}
+	int TeamIndex(uint8_t raw) const { return teams > 2 ? raw - 8 : raw; }
+	void Answer(Bot& b) { b.held = false; b.Send(CTOS_RESPONSE, b.out.data(), b.out.size()); }
+	// Answers what may_answer kept back
+	void Release() {
+		for(auto& b : bots)
+			if(b.open && b.held && !b.prompt.empty() && (!release_filter || release_filter(b, b.prompt.data()))) { answer(b.prompt.data(), teams, rng, b.tries, b.out); Answer(b); }
+	}
+	void Game_(Bot& b, const uint8_t* m, size_t len) {
+		++b.seen[m[0]];
+		switch(m[0]) {
+		case MSG_START: {
+			++b.starts;
+			const uint8_t who = m[1];
+			b.team = who & 0xf;
+			if(b.id == Seats()) b.team = -1;
+			else if(teams > 2 && !(who & 0x20) ) Fail("start message without the three-team mark: " + std::to_string(who));
+			return;
+		}
+		case MSG_DRAW: {
+			if(b.team < 0 || TeamIndex(m[1]) == b.team) return;
+			uint32_t n; std::memcpy(&n, m + 2, 4);
+			for(uint32_t i = 0; i < n; ++i) {
+				uint32_t code, pos; std::memcpy(&code, m + 6 + i * 8, 4); std::memcpy(&pos, m + 10 + i * 8, 4);
+				if(code && !(pos & POS_FACEUP)) ++leaks;
+			}
+			return;
+		}
+		case MSG_SHUFFLE_HAND: {
+			if(b.team < 0 || TeamIndex(m[1]) == b.team) return;
+			for(size_t i = 6; i + 4 <= len; i += 4) { uint32_t c; std::memcpy(&c, m + i, 4); if(c) ++leaks; }
+			return;
+		}
+		case MSG_WIN: b.over = true; b.winner = m[1]; return;
+		case 239: if(m[2] && b.id == Seats()) ++tokens; return;
+		case 240: if(b.id == Seats()) { team_out[TeamIndex(m[1])] = true; if(!b.catching) ++outs; } return;
+		case MSG_TEAM_PROMPT_TAKEN: b.prompt.clear(); b.held = false; b.Send(CTOS_TEAM_SYNC); return;
+		case MSG_TEAM_UNDO:
+			if(m[1] == TEAM_UNDO_ASK) { const uint8_t yes = rng() % 100 < 85 ? 1 : 2; b.Send(CTOS_TEAM_UNDO, &yes, 1); }
+			else if(m[1] == TEAM_UNDO_REJECTED && b.id == Seats()) ++undos_rejected;
+			else if(m[1] == TEAM_UNDO_NOTHING && !b.prompt.empty()) { answer(b.prompt.data(), teams, rng, 0, b.out); Answer(b); }
+			else if(m[1] == TEAM_UNDO_RESET) { if(b.id == Seats()) std::fill(std::begin(team_out), std::end(team_out), false); ++b.resets; b.prompt.clear(); if(b.id == Seats()) ++undos_done; }
+			return;
+		case MSG_RETRY: b.over = true; b.winner = -3; if(b.id == 0) ++retries; return; // five bad answers in a row: the host calls a draw
+		default: break;
+		}
+		if(b.catching || b.team < 0 || !answer(m, teams, rng, 0, b.out)) return;
+		if(TeamIndex(m[1]) != b.team) { Fail("prompt " + std::to_string(m[0]) + " for team " + std::to_string(m[1]) + " sent to team " + std::to_string(b.team)); return; }
+		const std::vector<uint8_t> now(m, m + len);
+		if(now == b.prompt) { if(++b.tries > 400) { Fail("stuck on message " + std::to_string(m[0])); b.gone = true; return; } answer(m, teams, rng, b.tries, b.out); }
+		else { b.tries = 0; b.prompt = now; ++prompts; }
+		if(may_answer && !may_answer(b, m)) { b.held = true; return; }
+		// Once in a while an undo instead of an answer
+		if((m[0] == MSG_SELECT_IDLECMD || m[0] == MSG_SELECT_BATTLECMD) && prompts < limit && rng() % 15 == 0) { const uint8_t ask = 0; b.Send(CTOS_TEAM_UNDO, &ask, 1); ++undos_asked; return; }
+		Answer(b);
+	}
+	void Packet(Bot& b, const uint8_t* p, size_t len) {
+		const uint8_t* d = p + 1;
+		switch(p[0]) {
+		case STOC_GAME_MSG: Game_(b, d, len - 1); break;
+		case STOC_TYPE_CHANGE: b.type = d[0] & 0xf; break;
+		case STOC_CATCHUP: b.catching = d[0] != 0; break;
+		case STOC_ERROR_MSG: ++b.errors; Fail("bot " + std::to_string(b.id) + " got error " + std::to_string(d[0]) + " code " + std::to_string(len >= 9 ? *reinterpret_cast<const uint32_t*>(d + 4) : 0)); break;
+		case STOC_REMATCH: b.rematch = true; break;
+		case STOC_SELECT_HAND: { CTOS_HandResult r{ static_cast<uint8_t>(1 + rng() % 3) }; b.Send(CTOS_HAND_RESULT, &r, sizeof(r)); break; }
+		case STOC_SELECT_TP: { CTOS_TPResult r{ static_cast<uint8_t>(rng() % 2) }; b.Send(CTOS_TP_RESULT, &r, sizeof(r)); break; }
+		default: break;
+		}
+	}
+	// Reads whatever arrived; false when nothing did
+	bool Pump() {
+		bool any = false;
+		for(auto& b : bots) {
+			if(!b.open) continue;
+			char buf[65536];
+			for(;;) {
+				const int n = ::recv(b.s, buf, sizeof(buf), 0);
+				if(n > 0) { b.in.insert(b.in.end(), buf, buf + n); any = true; if(n == sizeof(buf)) continue; }
+				else if(n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) { b.Close(); any = true; }
+				break;
+			}
+			size_t at = 0;
+			while(b.in.size() - at >= 2) {
+				uint16_t l; std::memcpy(&l, &b.in[at], 2);
+				if(b.in.size() - at < l + 2u) break;
+				const std::vector<uint8_t> packet(b.in.begin() + at + 2, b.in.begin() + at + 2 + l);
+				at += l + 2u;
+				Packet(b, packet.data(), packet.size());
+			}
+			b.in.erase(b.in.begin(), b.in.begin() + at);
+		}
+		return any;
+	}
+	template<typename F> bool Until(F done, int ms, const char* what) {
+		auto last = std::chrono::steady_clock::now();
+		while(!done()) {
+			if(Pump()) { last = std::chrono::steady_clock::now(); continue; }
+			if(std::chrono::steady_clock::now() - last > std::chrono::milliseconds(ms)) { Fail(std::string("nothing happened while waiting for ") + what); return false; }
+			Sleep(1);
+		}
+		return true;
+	}
+	bool Open(uint16_t port) {
+		static constexpr ClientVersion version{ EXPAND_VERSION(CLIENT_VERSION) };
+		for(size_t i = 0; i < bots.size(); ++i) {
+			auto& b = bots[i]; b.id = static_cast<int>(i);
+			if(!b.Connect(port)) { Fail("cannot connect"); return false; }
+			if(i == 0) {
+				CTOS_CreateGame g{};
+				const uint64_t flags = DUEL_MODE_MR5 | DUEL_TEAM_PLAY;
+				g.info.rule = 4; g.info.duel_rule = 5; g.info.no_check_deck_content = 1; g.info.team_count = static_cast<uint8_t>(teams > 2 ? teams : 0);
+				g.info.start_lp = 8000; g.info.start_hand = 5; g.info.draw_count = 1; g.info.time_limit = 180;
+				g.info.duel_flag_low = static_cast<uint32_t>(flags); g.info.duel_flag_high = static_cast<uint32_t>(flags >> 32);
+				g.info.handshake = SERVER_HANDSHAKE; g.info.version = version; g.info.team1 = g.info.team2 = size; g.info.best_of = 1;
+				g.info.sizes = { { 40, 60 }, { 0, 15 }, { 0, 15 } };
+				b.Send(CTOS_CREATE_GAME, &g, sizeof(g));
+			} else {
+				CTOS_JoinGame j{}; j.version = PRO_VERSION; j.version2 = version;
+				b.Send(CTOS_JOIN_GAME, &j, sizeof(j));
+			}
+			if(!Until([&] { return b.type >= 0; }, 5000, "a seat")) return false;
+			const int want = i < static_cast<size_t>(Seats()) ? static_cast<int>(i) : teams > 2 ? 15 : 7;
+			if(b.type != want) Fail("bot " + std::to_string(i) + " got seat " + std::to_string(b.type) + ", expected " + std::to_string(want));
+		}
+		// Seats can be swapped: the last duelist watches and comes back
+		auto& last = bots[Seats() - 1];
+		last.type = -1; last.Send(CTOS_HS_TOOBSERVER);
+		if(!Until([&] { return last.type >= 0; }, 5000, "the spectator seat")) return false;
+		last.type = -1; last.Send(CTOS_HS_TODUELIST);
+		if(!Until([&] { return last.type >= 0; }, 5000, "the seat again")) return false;
+		if(last.type != Seats() - 1) Fail("came back to seat " + std::to_string(last.type));
+		Ready();
+		return true;
+	}
+	void Ready() {
+		for(int i = 0; i < Seats(); ++i) { Deck(bots[i]); bots[i].Send(CTOS_HS_READY); }
+		// The host only starts once everybody's "ready" has been handled
+		for(int i = 0; i < 50; ++i) { Pump(); Sleep(2); }
+		bots[0].Send(CTOS_HS_START);
+	}
+	bool Play(int leaver) {
+		for(auto& b : bots) { b.over = false; b.rematch = false; b.winner = -1; b.prompt.clear(); }
+		prompts = 0; surrendering = false; waiting_out = -1;
+		std::fill(std::begin(team_out), std::end(team_out), false);
+		const int before = bots[0].starts;
+		int next_out = teams - 1; // team that gives up next, once the duel has gone on for long enough
+		if(!Until([&] { return bots[0].starts > before; }, 8000, "the duel to start")) return false;
+		std::vector<int> per_team(teams);
+		for(int i = 0; i < Seats(); ++i) if(bots[i].team >= 0 && bots[i].team < teams) ++per_team[bots[i].team];
+		for(int t = 0; t < teams; ++t) if(per_team[t] != size) Fail("team " + std::to_string(t) + " has " + std::to_string(per_team[t]) + " duelists");
+		auto last_action = std::chrono::steady_clock::now();
+		const bool ok = Until([&] {
+			if(leaver >= 0 && prompts > 60 && bots[leaver].open) { bots[leaver].Close(); left = true; }
+			// The teams give up one after the other; each has to be seen going out before the next one does
+			if(prompts > limit && next_out > 0) {
+				const bool gone = waiting_out >= 0 && team_out[waiting_out];
+				if(waiting_out >= 0 && !gone && std::chrono::steady_clock::now() - last_action > std::chrono::seconds(8)) { Fail("team " + std::to_string(waiting_out) + " gave up but never went out"); waiting_out = -1; }
+				if(waiting_out < 0 || gone) {
+					while(next_out > 0 && team_out[next_out]) --next_out;
+					if(next_out > 0) {
+						last_action = std::chrono::steady_clock::now();
+						for(int i = 0; i < Seats(); ++i) if(bots[i].open && bots[i].team == next_out) { bots[i].Send(CTOS_SURRENDER); break; }
+						waiting_out = next_out--; surrendering = true;
+					}
+				}
+			}
+			for(auto& b : bots) if(b.open && !b.over) return false;
+			return true;
+		}, 20000, "the duel to end");
+		int win = -2;
+		for(auto& b : bots) if(b.over) { if(win == -2) win = b.winner; else if(teams > 2 && win != b.winner) Fail("clients saw different winners"); }
+		std::printf("  duel: %d prompts, %d retries, %d tokens, %d teams out%s, won by %d; undo asked %d, done %d, refused %d; %d hidden cards shown\n",
+		            prompts, retries, tokens, outs, surrendering ? " (gave up)" : "", win, undos_asked, undos_done, undos_rejected, leaks);
+		if(leaks) Fail("hidden cards were sent to another team");
+		std::fflush(stdout);
+		if(!ok) for(auto& b : bots) std::printf("    bot %d seat %d team %d open %d over %d prompt %d resets %d\n", b.id, b.type, b.team, b.open, b.over, b.prompt.empty() ? -1 : b.prompt[0], b.resets);
+		return ok;
+	}
+};
+
+static void LoadPools(const std::string& root) {
+	std::ifstream in(root + "/tests/bin/cards.txt");
+	for(std::string line; std::getline(in, line);) {
+		std::istringstream s(line); char pool; uint32_t code, alias, type, x; int32_t v;
+		s >> pool >> code >> alias >> type >> x >> x >> x >> v >> v >> x >> x >> x;
+		card_type[code] = type;
+		if(pool == 'M' || pool == 'S') main_pool.push_back(code);
+		if(pool == 'S') staples.push_back(code);
+		if(pool == 'E') extra_pool.push_back(code);
+		if(pool != 'T') while(s >> x) by_set[x & 0xfff].push_back(code);
+	}
+}
+
+#endif

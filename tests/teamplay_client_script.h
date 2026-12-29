@@ -1,0 +1,293 @@
+// What teamplay_client_test.cpp does in the game
+//   play:    the simulated players play; the board is compared with the host's now and then
+//   click:   zones, phases and undo are done with the mouse, everything else by the teammate
+//   observe: as play, but the client watches
+static uint8_t Asked(const Bot& b) { return b.open && b.held && !b.prompt.empty() ? b.prompt[0] : 0; }
+
+// Our teammate leaves the zone to us: click one
+static bool ClickZone(Bot& mate) {
+	std::vector<uint8_t> m;
+	{ std::lock_guard<std::mutex> g(room_lock); if(Asked(mate) != MSG_SELECT_PLACE) return false; m = mate.prompt; }
+	Reader r{ m.data() + 1 };
+	const auto asked = r.u8(); const auto count = r.u8(); const auto flag = r.u32();
+	std::vector<std::array<int, 3>> open; // side, location, sequence
+	auto add = [&](uint8_t team, uint32_t blocked) {
+		int side = 0;
+		OnMain([&] { for(int s = 0; s < mainGame->Sides(); ++s) if(mainGame->CoreTeam(s) == team) side = s; });
+		for(int z = 0; z < 16; ++z) if(z != 7 && !((blocked >> z) & 1)) open.push_back({ side, z < 8 ? LOCATION_MZONE : LOCATION_SZONE, z % 8 });
+	};
+	if(room->teams > 2) { for(int n = r.u8(); n > 0; --n) { const auto team = r.u8(); add(team - 8, r.get<uint16_t>()); } }
+	else { add(asked, flag & 0xffff); add(1 - asked, flag >> 16); }
+	if(open.empty() || count > 1) return false;
+	auto pick = open[room->rng() % open.size()];
+	for(auto& z : open) if(z[1] == LOCATION_MZONE && z[2] >= 5) pick = z; // the shared zones are the interesting ones
+	irr::core::position2di p;
+	OnMain([&] {
+		p = OnScreen(pick[1] == LOCATION_MZONE ? matManager.vFieldMzone[pick[0]][pick[2]] : matManager.getSzone()[pick[0]][pick[2]]);
+	});
+	static int pictures = 0;
+	if(pictures++ < 2) Shot("07_zones" + std::to_string(pictures));
+	ClickAt(p.X, p.Y);
+	for(int t = 0; t < 300; ++t) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(mate.prompt != m || !mate.held) { std::printf("  clicked zone %x-%d of side %d\n", pick[1], pick[2], pick[0]); return true; } }
+	Fail("clicking zone " + std::to_string(pick[1]) + "-" + std::to_string(pick[2]) + " of side " + std::to_string(pick[0]) + " did nothing");
+	Shot("missing_zone");
+	return false;
+}
+
+struct EndState { std::array<int, 4> lp{}, monsters{}; int turn{}; };
+static EndState Now() {
+	EndState e;
+	OnMain([&] {
+		std::lock_guard<epro::mutex> g(mainGame->gMutex);
+		e.turn = mainGame->dInfo.turn;
+		for(int s = 0; s < mainGame->Sides(); ++s) {
+			// By team, as a replay may be watched from another side
+			const auto team = mainGame->CoreTeam(s);
+			e.lp[team] = mainGame->dInfo.lp[s];
+			auto& z = mainGame->dField.mzone[s];
+			e.monsters[team] = static_cast<int>(std::count_if(z.begin(), z.end(), [](auto* c) { return c != nullptr; }));
+		}
+	});
+	return e;
+}
+
+static void WatchReplay(bool old_kind, const EndState& expected) {
+	const char* name = old_kind ? "replay by replaying the answers" : "replay by messages";
+	if(!Click(mainGame->btnReplayMode, "Replay")) return;
+	Wait(900);
+	OnMain([&] {
+		mainGame->lstReplayList->setSelected(0);
+		if(mainGame->lstReplayList->isDirectory(0)) mainGame->lstReplayList->setSelected(static_cast<irr::s32>(mainGame->lstReplayList->getItemCount()) - 1);
+		irr::SEvent e{}; e.EventType = irr::EET_GUI_EVENT; e.GUIEvent.Caller = mainGame->lstReplayList; e.GUIEvent.EventType = irr::gui::EGET_LISTBOX_CHANGED;
+		mainGame->device->postEventFromUser(e);
+		mainGame->chkYrp->setChecked(old_kind);
+		mainGame->ebRepStartTurn->setText(std::to_wstring(std::max(1, expected.turn)).data());
+	});
+	Wait(200);
+	Shot(old_kind ? "12_replays_old" : "12_replays");
+	if(!Click(mainGame->btnLoadReplay, "Load Replay")) return;
+	if(!WaitFor([] { return mainGame->dInfo.isReplay && mainGame->dInfo.isInDuel; }, 8000, name)) return;
+	Wait(3000);
+	State(name);
+	Shot(old_kind ? "13_replay_old" : "13_replay");
+	if(Shown(mainGame->btnReplayPause) && !Shown(mainGame->wMessage)) {
+		Click(mainGame->btnReplayPause, "Pause");
+		Wait(1500);
+		if(Shown(mainGame->btnReplayUndo) && !Shown(mainGame->wMessage)) {
+			Click(mainGame->btnReplayUndo, "Step back");
+			Wait(1500);
+			State("one step back");
+		}
+		if(Shown(mainGame->btnReplayStart)) Click(mainGame->btnReplayStart, "Play");
+	}
+	EndState e;
+	bool same = false;
+	const bool ended = WaitFor([] { return mainGame->wMessage->isTrulyVisible(); }, 45000, "the end of the replay");
+	e = Now(); same = ended && e.lp == expected.lp && e.monsters == expected.monsters && e.turn == expected.turn;
+	std::printf("  %s: turn %d of %d, LP %d %d %d, %s\n", name, e.turn, expected.turn, e.lp[0], e.lp[1], e.lp[2], same ? "reached the same end" : "ended DIFFERENTLY"); std::fflush(stdout);
+	if(!same) { Fail(std::string(name) + " does not end like the duel"); Shot("missing_replay_end"); }
+	if(Shown(mainGame->btnReplaySwap)) { Click(mainGame->btnReplaySwap, "Swap"); Wait(500); Shot(old_kind ? "14_replay_swapped_old" : "14_replay_swapped"); }
+	for(int i = 0; i < 3 && Shown(mainGame->wMessage); ++i) { Click(mainGame->btnMsgOK, "OK"); Wait(900); }
+	if(Shown(mainGame->btnReplayExit)) Click(mainGame->btnReplayExit, "Exit");
+	WaitFor([] { return !mainGame->dInfo.isReplay && mainGame->wReplay->isVisible(); }, 5000, "the replay to close");
+	Wait(800);
+	Click(mainGame->btnReplayCancel, "Exit");
+	Wait(800);
+}
+
+static void Script(int teams, int size, uint32_t seed, int prompts, const std::string& mode) {
+	const uint16_t port = static_cast<uint16_t>(21000 + seed % 10000);
+	static constexpr ClientVersion version{ EXPAND_VERSION(CLIENT_VERSION) };
+	const bool watching = mode == "observe", clicking = mode == "click";
+	Wait(500);
+	if(mode == "replay") { WatchReplay(false, {}); WatchReplay(true, {}); return; } // the first one in the replay folder
+	if(!Click(mainGame->btnLanMode, "LAN mode")) return;
+	Wait(400);
+	OnMain([] { mainGame->ebNickName->setText(L"Me"); });
+	if(!Click(mainGame->btnCreateHost, "Host")) return;
+	Wait(400);
+	OnMain([&] {
+		if(mainGame->cbHostMode->getSelected() != Game::HOST_MODE_TEAM_PLAY) Fail("Team Play is not the default mode");
+		if(teams > 2) mainGame->cbHostMode->setSelected(Game::HOST_MODE_THREE_WAY);
+		irr::SEvent e{}; e.EventType = irr::EET_GUI_EVENT; e.GUIEvent.Caller = mainGame->cbHostMode; e.GUIEvent.EventType = irr::gui::EGET_COMBO_BOX_CHANGED;
+		mainGame->device->postEventFromUser(e);
+		mainGame->ebTeam1->setText(std::to_wstring(size).data());
+		mainGame->ebTeam2->setText(std::to_wstring(size).data());
+		mainGame->ebHostPort->setText(std::to_wstring(port).data());
+		mainGame->ebTimeLimit->setText(L"180");
+		mainGame->ebServerName->setText(L"Test room");
+	});
+	Shot("02_host");
+	if(!Click(mainGame->btnHostConfirm, "OK")) return;
+	if(!WaitFor([] { return mainGame->wHostPrepare->isVisible() && mainGame->dInfo.isInLobby; }, 5000, "the room")) return;
+	Wait(800); // the window unfolds first
+	static Room r(teams, size, seed);
+	room = &r;
+	const int seats = r.Seats();
+	if(watching) {
+		if(!Click(mainGame->btnHostPrepOB, "Spectate")) return;
+		Wait(500);
+		r.bots.resize(seats + 2);
+	}
+	const int first = 1, last = watching ? seats + 1 : seats; // the last one only watches
+	const int spectator = last;
+	for(int i = first; i <= last; ++i) {
+		auto& b = r.bots[i]; b.id = i == spectator ? seats : watching ? 100 + i : i;
+		if(!b.Connect(port)) { Fail("a player cannot connect"); return; }
+		CTOS_JoinGame j{}; j.version = PRO_VERSION; j.version2 = version;
+		b.Send(CTOS_JOIN_GAME, &j, sizeof(j));
+		if(!r.Until([&] { return b.type >= 0; }, 5000, "a seat")) return;
+	}
+	std::thread(PumpThread).detach();
+	{ std::lock_guard<std::mutex> g(room_lock); for(int i = first; i < spectator; ++i) { r.Deck(r.bots[i]); r.bots[i].Send(CTOS_HS_READY); } }
+	if(!watching && !Click(mainGame->btnHostPrepReady, "Ready")) return;
+	Wait(500);
+	Shot("04_ready");
+	hold = true;
+	Bot& mate = r.bots[1];
+	static std::atomic<bool> stop_menu{ false };
+	r.may_answer = [clicking, &mate](Bot& b, const uint8_t* m) { return !hold && !(clicking && &b == &mate && (m[0] == MSG_SELECT_PLACE || (stop_menu && m[0] == MSG_SELECT_IDLECMD))); };
+	r.release_filter = r.may_answer;
+	r.limit = 0; // the simulated players ask for no undo themselves
+	if(!Click(mainGame->btnHostPrepStart, "Start")) return;
+	if(!WaitFor([] { return mainGame->dInfo.isInDuel; }, 8000, "the duel")) return;
+	if(teams == 2) { // rock-paper-scissors and who goes first
+		for(int t = 0; t < 100; ++t) {
+			if(Shown(mainGame->wHand)) Click(mainGame->btnHand[r.rng() % 3], "a hand");
+			if(Shown(mainGame->wFTSelect)) Click(mainGame->btnFirst, "First");
+			bool started = false; OnMain([&] { started = mainGame->dInfo.isStarted && mainGame->dField.deck[1].size() > 0; });
+			if(started) break;
+			Wait(100);
+		}
+	}
+	Wait(1500); Idle();
+	State("start");
+	Shot("05_start");
+	CompareBoards("at the start");
+	CheckHover();
+	Mouse(irr::EMIE_MOUSE_MOVED, 480, 634); // off the zones
+	const int steps = 4;
+	int zones = 0;
+	for(int i = 1; (i <= steps || (clicking && zones < 3 && i <= 12)) && !r.bots[spectator].over; ++i) {
+		int target;
+		{ std::lock_guard<std::mutex> g(room_lock); target = r.prompts + prompts / steps; }
+		hold = false;
+		for(int t = 0; t < 2000; ++t) {
+			Sleep(10);
+			bool zone = false;
+			{ std::lock_guard<std::mutex> g(room_lock); if(r.prompts >= target || r.bots[spectator].over) break; zone = clicking && Asked(mate) == MSG_SELECT_PLACE; }
+			if(zone) { Idle(); if(ClickZone(mate)) ++zones; else { std::lock_guard<std::mutex> g(room_lock); if(mate.held) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); } } }
+		}
+		hold = true;
+		Idle();
+		const auto name = "after " + std::to_string(r.prompts) + " prompts";
+		State(name.c_str());
+		Shot("06_play" + std::to_string(i));
+		if(r.bots[spectator].over) break;
+		CompareBoards(name.c_str());
+	}
+	if(r.bots[spectator].over) std::printf("  the duel ended early: %s\n", r.retries ? "too many wrong answers" : "won");
+	if(clicking && !r.bots[spectator].over) {
+		std::printf("  %d zones clicked\n", zones);
+		if(!zones) Fail("no zone was clicked");
+		// Our action menu: undo, then the End Phase button
+		stop_menu = true; hold = false;
+		auto Menu = [&] {
+			for(int t = 0; t < 2500; ++t) {
+				Sleep(10);
+				std::lock_guard<std::mutex> g(room_lock);
+				if(r.bots[spectator].over) return false;
+				if(Asked(mate) == MSG_SELECT_IDLECMD) return true;
+				if(Asked(mate) == MSG_SELECT_PLACE) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); }
+			}
+			return false;
+		};
+		if(Menu()) {
+			// One action, so that there is something to take back
+			{ std::lock_guard<std::mutex> g(room_lock); answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); }
+			if(Menu()) {
+				Idle();
+				const auto before = r.undos_done;
+				bool mine = false; OnMain([&] { mine = mainGame->btnTeamUndo->isTrulyVisible() && mainGame->btnTeamUndo->isEnabled(); });
+				std::printf("  Undo button %s\n", mine ? "ready" : "not available");
+				if(mine && !r.bots[spectator].over) {
+					Shot("08_menu");
+					Click(mainGame->btnTeamUndo, "Undo");
+					Wait(1500); Idle();
+					hold = true; Idle();
+					std::printf("  undo: %s\n", r.undos_done > before ? "done" : r.undos_rejected ? "refused" : "nothing happened");
+					if(r.undos_done == before && !r.undos_rejected) Fail("the undo went nowhere");
+					Shot("09_after_undo");
+					CompareBoards("after the undo");
+					hold = false;
+				}
+			}
+			if(Menu()) {
+				Idle();
+				if(Shown(mainGame->btnEP)) {
+					Shot("09_end_phase");
+					OnMain([] { auto p = mainGame->btnEP->getAbsolutePosition().getCenter(); auto* e = mainGame->env->getRootGUIElement()->getElementFromPoint(p);
+						std::printf("  End Phase at %d,%d: message %d, on top %s type %d id %d, fading %d, catching up %d\n", p.X, p.Y, mainGame->dInfo.curMsg, e == mainGame->btnEP ? "the button" : "something else", e ? e->getType() : -1, e ? e->getID() : -1, (int)mainGame->fadingList.size(), mainGame->dInfo.isCatchingUp); });
+					const int turn_before = Now().turn;
+					Click(mainGame->btnEP, "End Phase"); Wait(800); Shot("09_end_phase_after");
+					std::lock_guard<std::mutex> g(room_lock);
+					if(!r.bots[spectator].over && Asked(mate) == MSG_SELECT_IDLECMD && Shown(mainGame->btnEP) && Now().turn == turn_before) {
+						Fail("the End Phase button did nothing");
+						std::printf("  teammate: prompt %d asked %d times\n", mate.prompt[0], mate.tries + 1);
+						OnMain([] { std::printf("  now: message %d, End Phase %s, hint %s \"%ls\", turn %d\n", mainGame->dInfo.curMsg, mainGame->btnEP->isTrulyVisible() ? "shown" : "hidden", mainGame->stHintMsg->isVisible() ? "shown" : "hidden", mainGame->stHintMsg->getText(), mainGame->dInfo.turn); });
+					} else std::printf("  End Phase clicked\n");
+				} else std::printf("  End Phase not allowed now\n");
+			}
+		} else if(!r.bots[spectator].over) Fail("our turn never came");
+		stop_menu = false; hold = true; Idle();
+	}
+	// The other teams give up, the one after us first
+	EndState end = Now();
+	if(!r.bots[spectator].over) {
+		for(int side = 1; side < teams; ++side) {
+			uint8_t team = 0; OnMain([&] { team = mainGame->CoreTeam(side); });
+			end = Now();
+			{ std::lock_guard<std::mutex> g(room_lock); for(int i = first; i < spectator; ++i) if(r.bots[i].team == team) { r.bots[i].Send(CTOS_SURRENDER); break; } }
+			if(side == teams - 1) break;
+			hold = false;
+			for(int t = 0; t < 1500; ++t) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(r.team_out[team] || r.bots[spectator].over) break;
+				if(clicking && mate.held) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); } }
+			hold = true;
+			Idle();
+			State("a team gave up");
+			Shot("10_team_out");
+			if(!r.team_out[team]) Fail("the team that gave up is still in");
+			if(!r.bots[spectator].over) CompareBoards("with a team out");
+		}
+	}
+	// Result, saving the replay, no rematch
+	bool saved = false;
+	Shot("11_result");
+	bool final_board = false;
+	for(int t = 0; t < 200; ++t) {
+		Wait(100);
+		if(!final_board && Shown(mainGame->wFileSave)) { end = Now(); final_board = true; }
+		if(watching && t == 60) { std::lock_guard<std::mutex> g(room_lock); const uint8_t no = 0; for(int i = first; i < spectator; ++i) r.bots[i].Send(CTOS_REMATCH_RESPONSE, &no, 1); }
+		if(t % 8 == 7 && Shown(mainGame->wFileSave)) { OnMain([] { mainGame->ebFileSaveName->setText(L"test duel"); }); Click(mainGame->btnFileSaveYes, "Save"); saved = true; continue; }
+		if(t % 8 == 3 && Shown(mainGame->wQuery)) { Click(mainGame->btnNo, "No rematch"); continue; }
+		if(t % 8 == 5 && Shown(mainGame->wMessage)) { Click(mainGame->btnMsgOK, "OK"); continue; }
+		if(Shown(mainGame->wLanWindow)) break;
+	}
+	stop_pump = true;
+	Wait(1000);
+	OnMain([] {
+		struct { irr::gui::IGUIElement* w; irr::gui::IGUIStaticText* t; const char* n; } open[] = { { mainGame->wMessage, mainGame->stMessage, "message" }, { mainGame->wQuery, mainGame->stQMessage, "question" } };
+		for(auto& o : open) if(o.w->isVisible()) std::printf("  left open: %s \"%ls\"\n", o.n, o.t->getText());
+		for(auto* e : mainGame->env->getRootGUIElement()->getChildren()) if(e->isTrulyVisible()) std::printf("  window type %d id %d %d,%d %ls\n", e->getType(), e->getID(), e->getAbsolutePosition().UpperLeftCorner.X, e->getAbsolutePosition().UpperLeftCorner.Y, e->getText());
+	});
+	if(Shown(mainGame->wMessage)) Click(mainGame->btnMsgOK, "OK");
+	if(!saved) Fail("no replay was offered");
+	if(!Shown(mainGame->wLanWindow)) { Fail("not back in the menu"); Shot("missing_menu"); return; }
+	Wait(800);
+	Click(mainGame->btnJoinCancel, "Cancel");
+	Wait(500);
+	Wait(500);
+	WatchReplay(false, end);
+	WatchReplay(true, end);
+	Shot("15_menu_again");
+}

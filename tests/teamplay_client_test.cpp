@@ -1,0 +1,345 @@
+// The real client in a window that is never shown, clicking its way through a room and a duel with simulated players.
+// Usage: teamplay_client_test.exe <workspace root> <teams> <duelists> <seed> <prompts> [observe]
+// Run it in a folder prepared by the runner (its own config, no sound, no Discord, no downloads).
+// Pictures of what the window would show are written to ./shots: they come from the game's own frame, never from the screen.
+#include "teamplay_bots.h"
+args_t cli_args;
+namespace ygo { extern epro::thread::id main_thread_id; epro::thread::id main_thread_id = Utils::GetCurrThreadId(); }
+#include <d3d9.h>
+#include <dbghelp.h>
+#include <tlhelp32.h>
+#include <atomic>
+#include <csignal>
+#include <exception>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <irrlicht.h>
+#include <IVideoDriver.h>
+#include <IGUIElement.h>
+#include <IGUIButton.h>
+#include <IGUIComboBox.h>
+#include <IGUIEditBox.h>
+#include <IGUIWindow.h>
+#include <IGUIStaticText.h>
+#include <ISceneManager.h>
+#include <ISceneCollisionManager.h>
+#include "client_card.h"
+#include "client_field.h"
+#include "duelclient.h"
+#include "materials.h"
+#include "replay_mode.h"
+#include "menu_handler.h"
+#include "joystick_wrapper.h"
+#include "CGUIFileSelectListBox/CGUIFileSelectListBox.h"
+#include "CGUIImageButton/CGUIImageButton.h"
+
+static HWND hidden_window;
+namespace irr {
+static IrrlichtDevice* HiddenDevice(SIrrlichtCreationParameters params) {
+	WNDCLASSW wc{};
+	wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandle(nullptr); wc.lpszClassName = L"TeamPlayHiddenTest";
+	RegisterClassW(&wc);
+	hidden_window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"Team Play test", WS_POPUP, 0, 0, 1024, 640, nullptr, nullptr, wc.hInstance, nullptr);
+	params.WindowId = hidden_window;
+	params.Vsync = false;
+	return createDeviceEx(params);
+}
+}
+#undef MessageBox
+#define MessageBox(owner, text, title, flags) (std::printf("ERROR WINDOW: %ls\n", text), std::fflush(stdout))
+#define createDeviceEx HiddenDevice
+#include "utils_gui.cpp"
+#undef createDeviceEx
+#undef MessageBox
+
+int edopro_main(const args_t& args);
+
+// ---- Work to do on the game's own thread, once per frame and outside its lock
+static std::mutex work_lock;
+static std::condition_variable work_done;
+static std::deque<std::function<void()>> work;
+static std::atomic<long> frames{ 0 };
+static void OnMain(std::function<void()> f) {
+	bool done = false;
+	std::unique_lock<std::mutex> l(work_lock);
+	work.push_back([&] { f(); std::lock_guard<std::mutex> g(work_lock); done = true; work_done.notify_all(); });
+	work_done.wait(l, [&] { return done; });
+}
+JWrapper::JWrapper(irr::IrrlichtDevice*) {}
+JWrapper::~JWrapper() {}
+void JWrapper::ProcessEvents() {
+	++frames;
+	for(;;) {
+		std::function<void()> f;
+		{ std::lock_guard<std::mutex> g(work_lock); if(work.empty()) return; f = std::move(work.front()); work.pop_front(); }
+		f();
+	}
+}
+
+// ---- Pictures: the game draws into a surface of ours, which is saved between two frames
+static IDirect3DSurface9* canvas;
+static void HookPictures() {
+	auto* dev = mainGame->driver->getExposedVideoData().D3D9.D3DDev9;
+	IDirect3DSurface9* back = nullptr;
+	D3DSURFACE_DESC desc{};
+	if(FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) || FAILED(back->GetDesc(&desc))
+	   || FAILED(dev->CreateRenderTarget(desc.Width, desc.Height, desc.Format, desc.MultiSampleType, desc.MultiSampleQuality, FALSE, &canvas, nullptr))
+	   || FAILED(dev->SetRenderTarget(0, canvas)))
+		Fail("no surface for pictures");
+	if(back) back->Release();
+}
+static bool SavePicture(const std::string& name) {
+	auto* dev = mainGame->driver->getExposedVideoData().D3D9.D3DDev9;
+	IDirect3DSurface9 *now = nullptr, *copy = nullptr;
+	D3DSURFACE_DESC desc{};
+	D3DLOCKED_RECT r;
+	bool ok = SUCCEEDED(dev->GetRenderTarget(0, &now)) && SUCCEEDED(now->GetDesc(&desc))
+		&& SUCCEEDED(dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &copy, nullptr))
+		&& SUCCEEDED(dev->GetRenderTargetData(now, copy)) && SUCCEEDED(copy->LockRect(&r, nullptr, D3DLOCK_READONLY));
+	if(ok) {
+		BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+		ih.biSize = sizeof(ih); ih.biWidth = desc.Width; ih.biHeight = -static_cast<LONG>(desc.Height); ih.biPlanes = 1; ih.biBitCount = 32;
+		fh.bfType = 0x4d42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + desc.Width * desc.Height * 4;
+		std::ofstream out("shots/" + name + ".bmp", std::ios::binary);
+		out.write(reinterpret_cast<char*>(&fh), sizeof(fh)); out.write(reinterpret_cast<char*>(&ih), sizeof(ih));
+		for(UINT y = 0; y < desc.Height; ++y) out.write(static_cast<char*>(r.pBits) + y * r.Pitch, desc.Width * 4);
+		copy->UnlockRect();
+	}
+	if(copy) copy->Release();
+	if(now) now->Release();
+	return ok;
+}
+
+// The host's duel, to compare the client's board with
+template<auto Member> struct Reveal { friend DuelMode** HostDuel() { return Member; } };
+DuelMode** HostDuel();
+template struct Reveal<&NetServer::duel_mode>;
+
+template<auto Member> struct RevealQueue { friend std::deque<std::vector<uint8_t>>* ClientQueue() { return Member; } };
+std::deque<std::vector<uint8_t>>* ClientQueue();
+template struct RevealQueue<&DuelClient::to_analyze>;
+template<auto Member> struct RevealBusy { friend epro::mutex* ClientBusy() { return Member; } };
+epro::mutex* ClientBusy();
+template struct RevealBusy<&DuelClient::analyzeMutex>;
+
+static void Wait(int ms) { Sleep(ms); }
+static void Frames(long n) { const long until = frames + n; while(frames < until) Sleep(1); }
+static void Shot(const std::string& name) {
+	Frames(3);
+	bool ok = false;
+	OnMain([&] { ok = SavePicture(name); });
+	std::printf("  %s %s\n", ok ? "picture" : "NO picture", name.c_str()); std::fflush(stdout);
+}
+static void Mouse(irr::EMOUSE_INPUT_EVENT what, int x, int y) {
+	OnMain([=] {
+		irr::SEvent e{};
+		e.EventType = irr::EET_MOUSE_INPUT_EVENT; e.MouseInput.Event = what; e.MouseInput.X = x; e.MouseInput.Y = y;
+		e.MouseInput.ButtonStates = what == irr::EMIE_LMOUSE_PRESSED_DOWN ? irr::EMBSM_LEFT : 0;
+		mainGame->device->postEventFromUser(e);
+	});
+}
+static void ClickAt(int x, int y) { Mouse(irr::EMIE_MOUSE_MOVED, x, y); Frames(1); Mouse(irr::EMIE_LMOUSE_PRESSED_DOWN, x, y); Frames(1); Mouse(irr::EMIE_LMOUSE_LEFT_UP, x, y); Frames(2); }
+static bool Shown(irr::gui::IGUIElement* e) { bool v = false; OnMain([&] { v = e->isTrulyVisible(); }); return v; }
+static bool Click(irr::gui::IGUIElement* e, const char* what) {
+	bool ok = false; irr::core::position2di p;
+	OnMain([&] { ok = e->isTrulyVisible() && e->isEnabled(); p = e->getAbsolutePosition().getCenter(); });
+	if(!ok) { Fail(std::string("cannot click ") + what); return false; }
+	ClickAt(p.X, p.Y);
+	return true;
+}
+static bool WaitFor(const std::function<bool()>& f, int ms, const char* what) {
+	for(int t = 0; t < ms; t += 10) { bool v = false; OnMain([&] { v = f(); }); if(v) return true; Sleep(10); }
+	Fail(std::string("waited in vain for ") + what);
+	Shot(std::string("missing_") + std::to_string(frames.load()));
+	return false;
+}
+static Room* room;
+static bool Shown(irr::gui::IGUIElement* e);
+static bool Click(irr::gui::IGUIElement* e, const char* what);
+// Until the client has shown everything it was sent
+static void Idle() {
+	int quiet = 0; size_t left = 0;
+	if(room && room->bots.back().over) { Wait(3000); return; } // it waits for the replay to be saved
+	for(int t = 0; t < 3000 && quiet < 40; ++t) {
+		if(room && room->bots.back().over) { Wait(3000); return; }
+		Sleep(10); OnMain([&] { left = ClientQueue()->size(); });
+		if(ClientBusy()->try_lock()) ClientBusy()->unlock(); else ++left; // still showing one
+		 quiet = left ? 0 : quiet + 1;
+		// Windows that only want an OK
+		if(left && t % 60 == 59) {
+			if(Shown(mainGame->wCardDisplay)) Click(mainGame->btnDisplayOK, "OK");
+			else if(Shown(mainGame->wMessage)) Click(mainGame->btnMsgOK, "OK");
+		}
+	}
+	if(quiet < 40) Fail("the client is stuck with " + std::to_string(left) + " messages to show");
+}
+static irr::core::position2di OnScreen(const irr::video::S3DVertex* quad) {
+	irr::core::vector3df c;
+	for(int i = 0; i < 4; ++i) c += quad[i].Pos;
+	c /= 4.f;
+	return mainGame->smgr->getSceneCollisionManager()->getScreenCoordinatesFrom3DPosition(c, mainGame->camera);
+}
+// Every zone on the board: pointing at its middle has to find that zone
+static void CheckHover() {
+	int bad = 0, all = 0;
+	OnMain([&] {
+		auto& field = mainGame->dField;
+		auto check = [&](const irr::video::S3DVertex* quad, int side, int location, uint32_t sequence, const char* name) {
+			const auto p = OnScreen(quad);
+			field.GetHoverField(irr::core::vector2di(p.X, p.Y));
+			++all;
+			if(field.hovered_location == LOCATION_HAND) return; // a card in hand on top
+			const bool shared = location == LOCATION_MZONE && sequence >= 5;
+			if(field.hovered_location != location || (!shared && (field.hovered_controler != side || ((location & (LOCATION_MZONE | LOCATION_SZONE)) && field.hovered_sequence != sequence)))) {
+				++bad;
+				std::printf("    %s of side %d zone %u at %d,%d: found side %d location %x zone %u\n", name, side, sequence, p.X, p.Y, field.hovered_controler, field.hovered_location, field.hovered_sequence);
+			}
+		};
+		for(int s = 0; s < mainGame->Sides(); ++s) {
+			for(uint32_t i = 0; i < 7; ++i) check(matManager.vFieldMzone[s][i], s, LOCATION_MZONE, i, "Monster Zone");
+			for(uint32_t i = 0; i < 6; ++i) check(matManager.getSzone()[s][i], s, LOCATION_SZONE, i, "Spell & Trap Zone");
+			check(matManager.getDeck()[s], s, LOCATION_DECK, 0, "Deck"); check(matManager.getExtra()[s], s, LOCATION_EXTRA, 0, "Extra Deck");
+			check(matManager.getGrave()[s], s, LOCATION_GRAVE, 0, "GY"); check(matManager.getRemove()[s], s, LOCATION_REMOVED, 0, "banished pile");
+		}
+	});
+	std::printf("  pointing: %d zones checked, %d wrong\n", all, bad);
+	if(bad) Fail("pointing at a zone finds another one");
+}
+
+static std::mutex room_lock;
+static std::atomic<bool> hold{ false }, stop_pump{ false };
+static void PumpThread() {
+	while(!stop_pump) { bool any; { std::lock_guard<std::mutex> g(room_lock); any = room->Pump(); if(!hold) room->Release(); } if(!any) Sleep(2); }
+}
+// The board the client shows against the one in the host's engine; nobody may be answering meanwhile
+static void CompareBoards(const char* when) {
+	int wrong = 0;
+	for(int attempt = 0; attempt < 40; ++attempt) {
+		Sleep(100);
+		wrong = 0;
+		const bool report = attempt == 39;
+		OnMain([&] {
+			auto* host = *HostDuel();
+			if(!host || !host->pduel || !mainGame->dInfo.isInDuel) return;
+			std::lock_guard<epro::mutex> g(mainGame->gMutex);
+			auto& f = mainGame->dField;
+			for(int s = 0; s < mainGame->Sides(); ++s) {
+				const auto team = static_cast<uint8_t>(mainGame->CoreTeam(s));
+				const struct { const char* name; uint32_t loc; std::vector<ClientCard*>& cards; } lists[] = {
+					{ "Deck", LOCATION_DECK, f.deck[s] }, { "hand", LOCATION_HAND, f.hand[s] }, { "Monster Zones", LOCATION_MZONE, f.mzone[s] }, { "Spell & Trap Zones", LOCATION_SZONE, f.szone[s] },
+					{ "GY", LOCATION_GRAVE, f.grave[s] }, { "banished", LOCATION_REMOVED, f.remove[s] }, { "Extra Deck", LOCATION_EXTRA, f.extra[s] } };
+				for(auto& l : lists) {
+					const auto mine = static_cast<uint32_t>(std::count_if(l.cards.begin(), l.cards.end(), [](auto* c) { return c != nullptr; }));
+					const auto real = host->pduel->DuelQueryCount(team, l.loc);
+					if(mine != real) { ++wrong; if(report) std::printf("    side %d (team %d) %s: %u shown, %u in the duel\n", s, team, l.name, mine, real); }
+				}
+			}
+		});
+		if(!wrong) break;
+	}
+	std::printf("  boards compared %s: %s\n", when, wrong ? "DIFFERENT" : "same"); std::fflush(stdout);
+	if(wrong) Fail(std::string("the client's board differs ") + when);
+}
+static void State(const char* when) {
+	OnMain([&] {
+		auto& d = mainGame->dInfo;
+		std::printf("  %s: turn %d, sides %d, my team %d, LP", when, d.turn, mainGame->Sides(), d.my_team);
+		for(int s = 0; s < mainGame->Sides(); ++s) std::printf(" %d%s%s", d.lp[s], d.battle_token[s] ? " token" : "", d.team_out[s] ? " out" : "");
+		std::printf(", message %d\n", d.curMsg); std::fflush(stdout);
+	});
+}
+
+#include "teamplay_client_script.h"
+
+static void PrintStack(CONTEXT c, HANDLE thread) {
+	const auto process = GetCurrentProcess();
+	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+	SymInitialize(process, nullptr, TRUE);
+	STACKFRAME64 f{};
+	f.AddrPC.Offset = c.Eip; f.AddrFrame.Offset = c.Ebp; f.AddrStack.Offset = c.Esp;
+	f.AddrPC.Mode = f.AddrFrame.Mode = f.AddrStack.Mode = AddrModeFlat;
+	for(int i = 0; i < 25 && StackWalk64(IMAGE_FILE_MACHINE_I386, process, thread, &f, &c, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) {
+		alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256]{};
+		auto* s = reinterpret_cast<SYMBOL_INFO*>(buf);
+		s->SizeOfStruct = sizeof(SYMBOL_INFO); s->MaxNameLen = 255;
+		DWORD64 off = 0; DWORD col = 0; IMAGEHLP_LINE64 line{ sizeof(line) };
+		const bool named = SymFromAddr(process, f.AddrPC.Offset, &off, s);
+		const bool lined = SymGetLineFromAddr64(process, static_cast<DWORD>(f.AddrPC.Offset), &col, &line);
+		std::printf("  %s %s:%lu\n", named ? s->Name : "?", lined ? line.FileName : "", lined ? line.LineNumber : 0);
+	}
+	std::fflush(stdout);
+}
+static LONG WINAPI OnCrash(EXCEPTION_POINTERS* info) {
+	const auto code = info->ExceptionRecord->ExceptionCode;
+	if(code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != 0xc0000374 && code != 0xc0000409) return EXCEPTION_CONTINUE_SEARCH;
+	std::printf("CRASH %08lx\n", code);
+	PrintStack(*info->ContextRecord, GetCurrentThread());
+	_exit(3);
+}
+
+// Where every thread is, once the game stops answering
+static void Watchdog() {
+	int last = -1, same = 0;
+	for(;;) {
+		Sleep(1000);
+		const int now = frames;
+		same = now == last ? same + 1 : 0;
+		last = now;
+		if(same < 15) continue;
+		std::printf("HANG: no new frame for 15 seconds\n");
+		const auto me = GetCurrentThreadId();
+		const auto snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+		THREADENTRY32 t{ sizeof(t) };
+		for(BOOL more = Thread32First(snap, &t); more; more = Thread32Next(snap, &t)) {
+			if(t.th32OwnerProcessID != GetCurrentProcessId() || t.th32ThreadID == me) continue;
+			const auto h = OpenThread(THREAD_ALL_ACCESS, FALSE, t.th32ThreadID);
+			if(!h) continue;
+			CONTEXT c{}; c.ContextFlags = CONTEXT_FULL;
+			std::printf(" thread %lu\n", t.th32ThreadID);
+			std::fflush(stdout);
+			SuspendThread(h);
+			const bool got = GetThreadContext(h, &c);
+			ResumeThread(h); // it is stuck anyway, and may hold a lock printing needs
+			if(got) PrintStack(c, h);
+			CloseHandle(h);
+		}
+		std::fflush(stdout);
+		_exit(4);
+	}
+}
+
+int main(int argc, char** argv) {
+	if(argc < 6) { std::printf("see the top of teamplay_client_test.cpp\n"); return 2; }
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+	AddVectoredExceptionHandler(1, OnCrash);
+	CreateDirectoryA("shots", nullptr);
+	auto aborted = [] { std::printf("CRASH: the program gave up\n"); if(const auto e = std::current_exception()) { try { std::rethrow_exception(e); } catch(const std::exception& x) { std::printf("  %s\n", x.what()); } catch(...) {} }
+		CONTEXT c{}; RtlCaptureContext(&c); PrintStack(c, GetCurrentThread()); _exit(3); };
+	std::set_terminate(aborted);
+	signal(SIGABRT, [](int) { std::printf("CRASH: abort\n"); CONTEXT c{}; RtlCaptureContext(&c); PrintStack(c, GetCurrentThread()); _exit(3); });
+	std::atexit([] { std::printf("EXIT\n"); CONTEXT c{}; RtlCaptureContext(&c); PrintStack(c, GetCurrentThread()); });
+	const std::string root = argv[1];
+	LoadPools(root);
+	if(staples.empty()) { std::printf("no cards\n"); return 2; }
+	wchar_t here[MAX_PATH]; GetCurrentDirectoryW(MAX_PATH, here);
+	std::thread([=] {
+		while(frames < 5) Sleep(10);
+		OnMain([&] {
+			auto wide = [](const std::string& s) { return epro::path_string(s.begin(), s.end()); };
+			mainGame->script_dirs = { wide(root + "/run/repositories/cardscripts/"), wide(root + "/run/repositories/cardscripts/official/"), wide(root + "/run/repositories/cardscripts/pre-release/") };
+			HookPictures();
+		});
+		Script(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]), std::atoi(argv[5]), argc > 6 ? argv[6] : "");
+		if(IsWindowVisible(hidden_window)) Fail("the test window became visible");
+		std::printf(failures ? "%d FAILED\n" : "PASSED\n", failures);
+		std::fflush(stdout);
+		_exit(failures ? 1 : 0);
+	}).detach();
+	std::thread(Watchdog).detach();
+	args_t args;
+	args[LAUNCH_PARAM::WORK_DIR].enabled = true; args[LAUNCH_PARAM::WORK_DIR].argument = here;
+	args[LAUNCH_PARAM::MUTE].enabled = true;
+	cli_args = args;
+	return edopro_main(args);
+}
