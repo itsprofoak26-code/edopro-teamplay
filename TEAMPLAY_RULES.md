@@ -256,8 +256,9 @@ team has passed in a row.
   - *Evenly Matched*: every opposing team with more cards than you banishes down to your number.
     A team with fewer or no cards does not stop you and loses nothing.
   - *Nibiru*: one opposing team must have summoned 5 or more monsters itself; 3 by one team and 2 by
-    another do not count together. The Token goes to a team that did. The text says "monsters on
-    the field", so the face-up monsters of every team are tributed, also of teams that did not summon 5.
+    another do not count together. The face-up monsters of every team are tributed, including yours and
+    those of teams that did not summon 5. Every opposing team that lost monsters this way gets its own
+    Token, with the combined original ATK and DEF of the monsters that team lost.
 - "Target 1 card" is one card in total.
 - "Your opponent's next turn" is the next turn of any opposing team.
 - Cards tributed for a cost all come from one team.

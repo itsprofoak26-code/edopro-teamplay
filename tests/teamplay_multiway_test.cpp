@@ -25,6 +25,7 @@ static void (*pSetResponse)(OCG_Duel, const void*, uint32_t);
 static int (*pLoadScript)(OCG_Duel, const char*, uint32_t, const char*);
 static uint32_t (*pQueryCount)(OCG_Duel, uint8_t, uint32_t);
 static int (*pSetTeamCount)(OCG_Duel, uint8_t);
+static void* (*pQuery)(OCG_Duel, uint32_t*, const OCG_QueryInfo*);
 static int failures = 0;
 #define CHECK(cond, ...) do { if(!(cond)) { ++failures; std::printf("  FAIL: " __VA_ARGS__); std::printf("\n"); } } while(0)
 
@@ -174,6 +175,16 @@ struct Game {
 	void note(const char* f, int a, int b) { char s[80]; std::sprintf(s, f, a, b); log.push_back(s); }
 	int count(const std::string& what) const { return static_cast<int>(std::count(log.begin(), log.end(), what)); }
 	int cards(int team, uint32_t loc) const { return static_cast<int>(pQueryCount(duel, static_cast<uint8_t>(8 + team), loc)); }
+	int attack_sum(int team) const {
+		int sum = 0;
+		for(uint32_t seq = 0; seq < 7; ++seq) {
+			OCG_QueryInfo q{}; q.flags = QUERY_ATTACK; q.con = static_cast<uint8_t>(8 + team); q.loc = LOCATION_MZONE; q.seq = seq;
+			uint32_t len = 0; const auto* p = static_cast<const uint8_t*>(pQuery(duel, &len, &q));
+			int32_t atk = 0;
+			if(len >= 10) { std::memcpy(&atk, p + 6, 4); sum += atk; } // size (2), flag (4), value (4)
+		}
+		return sum;
+	}
 	// Runs to the next main menu or battle menu
 	void run() {
 		at = 0; bp = false; effects.clear(); attacks.clear();
@@ -276,7 +287,7 @@ int main(int argc, char** argv) {
 #define LOAD(var, name) var = reinterpret_cast<decltype(var)>(GetProcAddress(lib, "OCG_" name)); if(!var) { std::printf("missing %s\n", name); return 2; }
 	LOAD(pCreateDuel, "CreateDuel"); LOAD(pDestroyDuel, "DestroyDuel"); LOAD(pNewCard, "DuelNewCard"); LOAD(pStartDuel, "StartDuel");
 	LOAD(pProcess, "DuelProcess"); LOAD(pGetMessage, "DuelGetMessage"); LOAD(pSetResponse, "DuelSetResponse"); LOAD(pLoadScript, "LoadScript");
-	LOAD(pQueryCount, "DuelQueryCount"); LOAD(pSetTeamCount, "DuelSetTeamCount");
+	LOAD(pQueryCount, "DuelQueryCount"); LOAD(pSetTeamCount, "DuelSetTeamCount"); LOAD(pQuery, "DuelQuery");
 
 	std::printf("== setup and turn order\n");
 	{
@@ -472,22 +483,22 @@ int main(int argc, char** argv) {
 		CHECK(std::find(g.effects.begin(), g.effects.end(), 19u) == g.effects.end(), "an effect that cannot be paid for must not be usable");
 	}
 	{
-		// Nibiru: one opponent must have summoned 5; the token goes to a team that did
+		// Nibiru: one opponent must have summoned 5. Everything is tributed, and every opposing team that
+		// lost monsters gets a token with the ATK of its own; the user (C) and the empty D get none
 		constexpr uint32_t NIBIRU = 27204311;
-		struct Case { uint32_t effect; bool usable; bool token_a, token_b; } cases[] = { { 16, true, true, false }, { 17, false, false, false }, { 18, true, true, true } };
+		struct Case { uint32_t effect; int teams; bool usable; } cases[] = { { 16, 3, true }, { 17, 3, false }, { 18, 3, true }, { 16, 4, true } };
 		for(auto& c : cases) {
-			Game g({ { A, 3001 }, { B, 1010 }, { B, 1010 }, { C, NIBIRU, 0, LOCATION_HAND } });
+			Game g({ { A, 3001 }, { B, 1010 }, { B, 1010 }, { C, 1020 }, { C, NIBIRU, 0, LOCATION_HAND } }, 40, c.teams);
 			g.responses[C] = 1;
 			g.use(c.effect);  // C may answer the next thing A does
 			if(g.responses[C]) g.use(7);
-			g.show("Nibiru");
-			const int a = g.cards(A, LOCATION_MZONE), b = g.cards(B, LOCATION_MZONE), own = g.cards(C, LOCATION_MZONE);
-			std::printf("  effect %u: used %d, monsters A %d B %d C %d\n", c.effect, 1 - g.responses[C], a, b, own);
 			CHECK((g.responses[C] == 0) == c.usable, "Nibiru, case %u: wrongly %s", c.effect, c.usable ? "not usable" : "usable");
-			if(c.usable) {
-				CHECK(own == 1, "Nibiru must be summoned");
-				CHECK(a + b == 1, "every other monster is tributed, one token (%d and %d)", a, b);
-				CHECK((!a || c.token_a) && (!b || c.token_b), "the token went to a team that did not summon 5");
+			for(int t = 0; t < c.teams && c.usable; ++t) {
+				const int tokens = t == A || t == B, want = t == A ? 1000 : t == B ? 2000 : 0;
+				const int monsters = g.cards(t, LOCATION_MZONE), atk = g.attack_sum(t);
+				std::printf("  Nibiru, case %u, %d teams: %c has %d monsters, ATK %d\n", c.effect, c.teams, 'A' + t, monsters, atk);
+				CHECK(monsters == (t == C ? 1 : tokens), "%c: %d monsters", 'A' + t, monsters);
+				CHECK(t == C || atk == want, "%c's token has %d ATK, want %d", 'A' + t, atk, want);
 			}
 		}
 	}
