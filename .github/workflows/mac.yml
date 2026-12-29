@@ -124,17 +124,30 @@ jobs:
           EOF
           bash < install-mac.sh
           here=$PWD; cd ~/Applications/EDOPro-TeamPlay
-          sleep 45; screencapture -x "$here/start.png" || true
-          sleep 45; screencapture -x "$here/later.png" || true
-          ls; ls deck | head -5; tail -30 error.log 2>/dev/null || true
-          ls ~/Library/Logs/DiagnosticReports 2>/dev/null || true
-          cat ~/Library/Logs/DiagnosticReports/EDOPro*.ips 2>/dev/null | head -c 12000 || true
+          sleep 5; pgrep -lf EDOPro-TeamPlay.app
           codesign --verify --strict EDOPro-TeamPlay.app
-          pgrep -lf EDOPro-TeamPlay.app
           # Again over the copy that is there: settings stay
           pkill -f EDOPro-TeamPlay.app; echo "# mine" >> config/system.conf; cd "$here"
           bash < install-mac.sh; tail -1 ~/Applications/EDOPro-TeamPlay/config/system.conf | grep mine
-          sleep 10; pgrep -lf EDOPro-TeamPlay.app
+          sleep 5; pkill -f EDOPro-TeamPlay.app
+      # These Macs have no graphics chip, so the window needs software drawing here
+      - name: Look at the game
+        run: |
+          clang -dynamiclib -arch arm64 -arch x86_64 -framework AppKit -w -o soft.dylib tools/mac/software_gl.m
+          here=$PWD; cd ~/Applications/EDOPro-TeamPlay; bad=
+          for arch in arm64 x86_64; do
+            rm -f error.log
+            arch -$arch -e DYLD_INSERT_LIBRARIES="$here/soft.dylib" ./EDOPro-TeamPlay.app/Contents/MacOS/EDOPro > "$here/$arch.txt" 2>&1 &
+            sleep 25; screencapture -x "$here/$arch-start.png" || true
+            sleep 30; screencapture -x "$here/$arch-later.png" || true
+            echo "== $arch"; tail -20 "$here/$arch.txt"; cat error.log 2>/dev/null | tail -20 || true
+            pgrep -f MacOS/EDOPro || { echo "not running any more"; bad=1; }
+            if grep -q "Failed to create" error.log 2>/dev/null; then bad=1; fi
+            pkill -f MacOS/EDOPro || true; sleep 2
+          done
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null || true
+          cat ~/Library/Logs/DiagnosticReports/EDOPro*.ips 2>/dev/null | head -c 9000 || true
+          [ -z "$bad" ]
       - uses: actions/upload-artifact@v6
         if: always()
         with:
