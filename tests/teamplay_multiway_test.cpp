@@ -10,6 +10,8 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <fstream>
+#include <sstream>
 #include "ocgapi_types.h"
 #include "ocgapi_constants.h"
 
@@ -58,6 +60,23 @@ function c3001.initial_effect(c)
 	ign(14,function(e,tp) Duel.Recover(tp,Duel.GetLP(tp)<Duel.GetLP(1-tp) and 1 or 2,0x40) end)
 	ign(12,function(e,tp) Duel.SelectDisableField(tp,1,0x4,0x4,0) end)
 	ign(15,function(e,tp) Duel.SelectDisableField(tp,1,0x4,0x4,0,true) end)
+	-- Cannot be paid for (needs a monster in the own GY), as the target check knows from the cost's label
+	do local e=Effect.CreateEffect(c)
+		e:SetDescription(19) e:SetType(0x40) e:SetRange(0x4)
+		e:SetCost(function(e) e:SetLabel(1) return true end)
+		e:SetTarget(function(e,tp,eg,ep,ev,re,r,rp,chk)
+			if chk==0 then
+				if e:GetLabel()==1 then e:SetLabel(0) return Duel.GetFieldGroupCount(tp,0x10,0)>0 end
+				return true
+			end
+		end)
+		e:SetOperation(function() end) c:RegisterEffect(e)
+	end
+	-- Summons counted for Nibiru: 5 by the user; 3 by the user and 2 by the next team; 5 by each
+	local function count(team,n) for i=1,n do Duel.RegisterFlagEffect(team,27204311,0x40000200,0,1) end end
+	ign(16,function(e,tp) count(tp,5) end)
+	ign(17,function(e,tp) count(tp,3) count(9,2) end)
+	ign(18,function(e,tp) count(tp,5) count(9,5) end)
 end
 )lua";
 static const char SCRIPT_3002[] = R"lua(
@@ -88,7 +107,7 @@ static void card_reader(void*, uint32_t code, OCG_CardData* data) {
 	std::memset(data, 0, sizeof(*data));
 	data->code = code;
 	data->setcodes = no_setcodes;
-	data->type = TYPE_MONSTER | (code >= 3000 ? TYPE_EFFECT : TYPE_NORMAL);
+	data->type = code == 15693423 ? TYPE_TRAP : code == 27204312 ? TYPE_MONSTER | TYPE_NORMAL | TYPE_TOKEN : TYPE_MONSTER | (code >= 3000 ? TYPE_EFFECT : TYPE_NORMAL);
 	data->level = 4; data->attribute = ATTRIBUTE_EARTH; data->race = RACE_WARRIOR;
 	data->attack = 1000; data->defense = 1000;
 }
@@ -97,13 +116,20 @@ static int script_reader(void*, OCG_Duel duel, const char* name) {
 		if(!std::strncmp(std::strstr(s, "function c3") + 9, name, 5))
 			return pLoadScript(duel, s, static_cast<uint32_t>(std::strlen(s)), name);
 	}
+	for(const char* dir : { "CardScripts/", "CardScripts/official/" }) {
+		std::ifstream in(std::string(dir) + name, std::ios::binary);
+		if(!in) continue;
+		std::stringstream text; text << in.rdbuf();
+		const auto t = text.str();
+		return pLoadScript(duel, t.data(), static_cast<uint32_t>(t.size()), name);
+	}
 	return 0;
 }
 static void log_handler(void*, const char* str, int type) {
 	if(type == OCG_LOG_TYPE_ERROR) { std::printf("  [core error] %s\n", str); ++failures; }
 }
 
-struct Board { int team; uint32_t code; int seq = -1; };
+struct Board { int team; uint32_t code; int seq = -1; uint32_t loc = LOCATION_MZONE; };
 struct Game {
 	OCG_Duel duel = nullptr;
 	std::vector<std::string> log;   // everything that happened, teams as letters
@@ -128,6 +154,8 @@ struct Game {
 		o.cardReader = card_reader; o.scriptReader = script_reader; o.logHandler = log_handler;
 		pCreateDuel(&duel, &o);
 		CHECK(pSetTeamCount(duel, static_cast<uint8_t>(teams)), "the duel must accept %d teams", teams);
+		if(std::any_of(board.begin(), board.end(), [](const Board& b) { return b.code > 10000; })) // real cards
+			for(const char* name : { "constant.lua", "utility.lua" }) CHECK(script_reader(nullptr, duel, name), "cannot load %s", name);
 		OCG_NewCardInfo ci{};
 		ci.pos = POS_FACEDOWN_DEFENSE; ci.loc = LOCATION_DECK;
 		for(uint8_t t = 0; t < teams; ++t)
@@ -137,7 +165,7 @@ struct Game {
 			}
 		ci.duelist = 0; ci.loc = LOCATION_MZONE; ci.pos = POS_FACEUP_ATTACK;
 		int seq[4] = {};
-		for(auto& b : board) { ci.team = ci.con = static_cast<uint8_t>(b.team); ci.code = b.code; ci.seq = b.seq >= 0 ? b.seq : seq[b.team]++; pNewCard(duel, &ci); }
+		for(auto& b : board) { ci.team = ci.con = static_cast<uint8_t>(b.team); ci.code = b.code; ci.loc = b.loc; ci.pos = b.loc == LOCATION_MZONE ? POS_FACEUP_ATTACK : POS_FACEDOWN_DEFENSE; ci.seq = b.loc != LOCATION_MZONE ? 0 : b.seq >= 0 ? b.seq : seq[b.team]++; pNewCard(duel, &ci); }
 		pStartDuel(duel);
 		run();
 	}
@@ -211,7 +239,7 @@ struct Game {
 					for(int i = 0; i < n; ++i) {
 						uint16_t mask; std::memcpy(&mask, d + 8 + i * 3, 2);
 						blocked[d[7 + i * 3] - 8] = mask;
-						for(uint8_t z = 0; z < 7 && !pick[1]; ++z) if(!(mask & (1 << z))) { pick[0] = d[7 + i * 3]; pick[1] = LOCATION_MZONE; pick[2] = z; }
+						for(uint8_t z = 0; z < 13 && !pick[1]; ++z) if(!(mask & (1 << z)) && z != 7) { pick[0] = d[7 + i * 3]; pick[1] = z < 8 ? LOCATION_MZONE : LOCATION_SZONE; pick[2] = z % 8; }
 					}
 					pSetResponse(duel, pick, 3); break;
 				}
@@ -413,6 +441,55 @@ int main(int argc, char** argv) {
 		CHECK(g.count("recover B 1") == 1, "still there in B's turn");
 		g.end_turn(); g.use(10);
 		CHECK(g.count("recover C 2") == 1, "over after B's turn");
+	}
+	std::printf("== conditions met by one opponent\n");
+	{
+		constexpr uint32_t EVENLY = 15693423;
+		struct Case { int own, next, last, removed_next, removed_last; bool set = false; } cases[] = {
+			// B uses it. The next team is C, the last one A. "Until they control as many as you do":
+			// Evenly Matched itself is on the field, so an empty user leaves each opponent 1 card
+			{ 0, 5, 0, 4, 0 }, { 0, 0, 5, 0, 4 }, { 0, 5, 3, 4, 2 }, { 0, 1, 5, 0, 4 }, { 0, 1, 1, 0, 0 }, { 1, 2, 5, 0, 0 },
+			// Set, with one monster: every opponent keeps 2
+			{ 1, 0, 5, 0, 3, true }, { 1, 3, 5, 1, 3, true }, { 1, 2, 2, 0, 0, true },
+		};
+		for(auto& c : cases) {
+			std::vector<Board> board{ { B, EVENLY, 0, static_cast<uint32_t>(c.set ? LOCATION_SZONE : LOCATION_HAND) } };
+			for(int i = 0; i < c.own; ++i) board.push_back({ B, 1010 });
+			for(int i = 0; i < c.next; ++i) board.push_back({ C, 1020 });
+			for(int i = 0; i < c.last; ++i) board.push_back({ A, 1000 });
+			Game g(board);
+			g.end_turn(); g.responses[B] = 1; g.log.clear(); g.asked.clear();
+			g.battle(); g.end_turn();
+			const std::string what = "Evenly Matched, own field " + std::to_string(c.own) + ", opponents " + std::to_string(c.next) + " and " + std::to_string(c.last);
+			g.show(what.c_str());
+			const int used = 1 - g.responses[B], next = g.cards(C, LOCATION_REMOVED), last = g.cards(A, LOCATION_REMOVED);
+			CHECK(used == (c.removed_next + c.removed_last > 0), "%s: %s", what.c_str(), used ? "must not be usable" : "must be usable");
+			CHECK(next == c.removed_next && last == c.removed_last, "%s: banished %d and %d, want %d and %d", what.c_str(), next, last, c.removed_next, c.removed_last);
+		}
+	}
+	{
+		Game g({ { A, 3001 }, { B, 1010 } });
+		CHECK(std::find(g.effects.begin(), g.effects.end(), 19u) == g.effects.end(), "an effect that cannot be paid for must not be usable");
+	}
+	{
+		// Nibiru: one opponent must have summoned 5; the token goes to a team that did
+		constexpr uint32_t NIBIRU = 27204311;
+		struct Case { uint32_t effect; bool usable; bool token_a, token_b; } cases[] = { { 16, true, true, false }, { 17, false, false, false }, { 18, true, true, true } };
+		for(auto& c : cases) {
+			Game g({ { A, 3001 }, { B, 1010 }, { B, 1010 }, { C, NIBIRU, 0, LOCATION_HAND } });
+			g.responses[C] = 1;
+			g.use(c.effect);  // C may answer the next thing A does
+			if(g.responses[C]) g.use(7);
+			g.show("Nibiru");
+			const int a = g.cards(A, LOCATION_MZONE), b = g.cards(B, LOCATION_MZONE), own = g.cards(C, LOCATION_MZONE);
+			std::printf("  effect %u: used %d, monsters A %d B %d C %d\n", c.effect, 1 - g.responses[C], a, b, own);
+			CHECK((g.responses[C] == 0) == c.usable, "Nibiru, case %u: wrongly %s", c.effect, c.usable ? "not usable" : "usable");
+			if(c.usable) {
+				CHECK(own == 1, "Nibiru must be summoned");
+				CHECK(a + b == 1, "every other monster is tributed, one token (%d and %d)", a, b);
+				CHECK((!a || c.token_a) && (!b || c.token_b), "the token went to a team that did not summon 5");
+			}
+		}
 	}
 	std::printf("== four teams\n");
 	{

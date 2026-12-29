@@ -250,7 +250,15 @@ team has passed in a row.
 **Effects**
 - An effect that reacts to something hits only the team that did it. Other effects hit every
   opposing team; amounts are added up, and what you gain you gain once.
-- Conditions are checked for each team separately. "Target 1 card" is one card in total.
+- Conditions are checked for each opposing team separately. One team meeting the condition is enough to
+  use the card, and then "your opponent" means only the teams that met it when the card was used.
+  The others are not targeted, hit or restricted by it.
+  - *Evenly Matched*: every opposing team with more cards than you banishes down to your number.
+    A team with fewer or no cards does not stop you and loses nothing.
+  - *Nibiru*: one opposing team must have summoned 5 or more monsters itself; 3 by one team and 2 by
+    another do not count together. The Token goes to a team that did. The text says "monsters on
+    the field", so the face-up monsters of every team are tributed, also of teams that did not summon 5.
+- "Target 1 card" is one card in total.
 - "Your opponent's next turn" is the next turn of any opposing team.
 - Cards tributed for a cost all come from one team.
 
