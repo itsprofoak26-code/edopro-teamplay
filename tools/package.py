@@ -4,8 +4,11 @@ Writes into --out:
   update-v<N>.zip           what the in-game updater installs over an existing copy
                             (ygoprodll.exe, ocgcore.dll, config/user_configs.json)
   EDOPro-TeamPlay-v<N>.zip  a complete first install for new players
+  update-mac-v<N>.zip, EDOPro-TeamPlay-v<N>-mac.zip  the same for Macs (with --mac)
 and updates the GitHub Pages site in --site:
   check/<k>.json  for every k < N: tells a v<k> client to download update-v<N>.zip
+  check/mac/<k>.json  the same for Macs
+  install-mac.sh  what the one-line install for Macs runs
   latest.json     the newest version and its download links
   index.html      a small download page
 
@@ -17,6 +20,7 @@ import hashlib
 import json
 import os
 import subprocess
+import tarfile
 import zipfile
 
 OWNER = "itsprofoak26-code"
@@ -51,7 +55,33 @@ def build_update_zip(path, bin_dir, run_dir):
         add_file(zf, os.path.join(PACKAGE_DIR, "config", "user_configs.json"), "config/user_configs.json")
 
 
-def build_install_zip(path, bin_dir, run_dir, cardscripts_dir):
+def add_mac_files(zf, mac_tar, top=""):
+    """The app and the engine from the Mac build, still executable after unzipping."""
+    count = 0
+    with tarfile.open(mac_tar) as tar:
+        for member in tar:
+            if member.isdir():
+                continue
+            name = member.name[2:] if member.name.startswith("./") else member.name
+            if not member.isfile() or name.startswith("/") or ".." in name.split("/"):
+                raise SystemExit(f"unexpected entry in the Mac build: {member.name}")
+            info = zipfile.ZipInfo(top + name, (2026, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o100000 | (0o755 if member.mode & 0o100 else 0o644)) << 16
+            zf.writestr(info, tar.extractfile(member).read())
+            count += 1
+    if not count:
+        raise SystemExit("the Mac build is empty")
+
+
+def build_mac_update_zip(path, mac_tar):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        add_mac_files(zf, mac_tar)
+        add_file(zf, os.path.join(PACKAGE_DIR, "config", "user_configs.json"), "config/user_configs.json")
+
+
+def build_install_zip(path, bin_dir, run_dir, cardscripts_dir, mac_tar=None):
     top = "EDOPro-TeamPlay/"
     added = set()
 
@@ -64,8 +94,11 @@ def build_install_zip(path, bin_dir, run_dir, cardscripts_dir):
 
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         # Our build and settings first (they win over the asset pack's copies)
-        put(os.path.join(bin_dir, "ygoprodll.exe"), "ygoprodll.exe")
-        put(os.path.join(bin_dir, "ocgcore.dll"), "ocgcore.dll")
+        if mac_tar:
+            add_mac_files(zf, mac_tar, top)
+        else:
+            put(os.path.join(bin_dir, "ygoprodll.exe"), "ygoprodll.exe")
+            put(os.path.join(bin_dir, "ocgcore.dll"), "ocgcore.dll")
         put(os.path.join(PACKAGE_DIR, "config", "user_configs.json"), "config/user_configs.json")
         put(os.path.join(run_dir, "cacert.pem"), "cacert.pem")
         for name in sorted(os.listdir(os.path.join(run_dir, "deck"))):
@@ -104,17 +137,56 @@ def md5(path):
     return h.hexdigest()
 
 
-def update_site(site, version, update_zip, install_zip, notes):
-    os.makedirs(os.path.join(site, "check"), exist_ok=True)
+INSTALL_MAC = """#!/bin/bash
+# Installs EDOPro Team Play in ~/Applications/EDOPro-TeamPlay, or repairs the copy that is there.
+# Your settings, decks and replays are kept.
+set -e
+url="@URL@"
+dir="$HOME/Applications/EDOPro-TeamPlay"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+echo "Downloading EDOPro Team Play..."
+curl -fL --progress-bar -o "$tmp/game.zip" "$url"
+echo "Unpacking..."
+keep=()
+if [ -f "$dir/config/system.conf" ]; then keep=(--exclude "EDOPro-TeamPlay/config/system.conf" --exclude "EDOPro-TeamPlay/deck/*"); fi
+mkdir -p "$HOME/Applications"
+rm -rf "$dir/EDOPro-TeamPlay.app"
+# not unzip: the one on Macs fails on names with symbols such as a star
+LC_ALL=en_US.UTF-8 tar -xf "$tmp/game.zip" -C "$HOME/Applications" ${keep[@]+"${keep[@]}"}
+echo "Done. The game is in $dir"
+open "$dir/EDOPro-TeamPlay.app"
+"""
+
+
+def write_checks(folder, version, update_zip):
+    os.makedirs(folder, exist_ok=True)
     manifest = [{
         "name": os.path.basename(update_zip),
         "url": release_url(version, os.path.basename(update_zip)),
         "md5": md5(update_zip),
     }]
     for k in range(1, version):
-        with open(os.path.join(site, "check", f"{k}.json"), "w", newline="\n") as f:
+        with open(os.path.join(folder, f"{k}.json"), "w", newline="\n") as f:
             json.dump(manifest, f, indent=1)
+    return manifest
+
+
+def update_site(site, version, update_zip, install_zip, notes, mac_update_zip=None, mac_install_zip=None):
+    manifest = write_checks(os.path.join(site, "check"), version, update_zip)
     install_url = release_url(version, os.path.basename(install_zip))
+    mac = ""
+    if mac_update_zip:
+        write_checks(os.path.join(site, "check", "mac"), version, mac_update_zip)
+        with open(os.path.join(site, "install-mac.sh"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(INSTALL_MAC.replace("@URL@", release_url(version, os.path.basename(mac_install_zip))))
+        mac = f"""<h2>Mac</h2>
+<p>Open <b>Terminal</b>, paste this line and press Return:</p>
+<pre>curl -fsSL https://{OWNER}.github.io/{UPDATES_REPO}/install-mac.sh | bash</pre>
+<p>It puts the game in <code>Applications/EDOPro-TeamPlay</code> in your home folder and starts it. Later, open
+<code>EDOPro-TeamPlay</code> there. The game has no Apple developer signature, so macOS blocks it when it is
+downloaded with a browser; this way it is not blocked.</p>
+"""
     with open(os.path.join(site, "latest.json"), "w", newline="\n") as f:
         json.dump({"version": version, "display": display_version(version), "install": install_url,
                    "update": manifest[0]["url"], "notes": notes}, f, indent=1)
@@ -125,14 +197,16 @@ def update_site(site, version, update_zip, install_zip, notes):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EDOPro Team Play</title>
 <style>body{{font-family:system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}
-a.button{{display:inline-block;padding:.6rem 1rem;background:#2563eb;color:#fff;border-radius:6px;text-decoration:none}}</style>
+a.button{{display:inline-block;padding:.6rem 1rem;background:#2563eb;color:#fff;border-radius:6px;text-decoration:none}}
+pre{{background:#f1f5f9;padding:.8rem;border-radius:6px;overflow-x:auto}}</style>
 </head><body>
 <h1>EDOPro Team Play</h1>
-<p>A 2v2 mode for EDOPro where both teammates play at the same time.</p>
+<p>A team mode for EDOPro where teammates play at the same time: two teams, 3-way or 4-way, with up to 3 duelists each.</p>
+<h2>Windows</h2>
 <p><a class="button" href="{install_url}">Download v{display_version(version)} for Windows</a></p>
 <p>Unzip it anywhere and run <code>ygoprodll.exe</code>. The game keeps itself up to date: card updates
 come from Project Ignis, and Team Play updates are offered from the main menu.</p>
-<p>Rules: <a href="https://github.com/{OWNER}/edopro-teamplay/blob/main/TEAMPLAY_RULES.md">TEAMPLAY_RULES.md</a>.
+{mac}<p>Rules: <a href="https://github.com/{OWNER}/edopro-teamplay/blob/main/TEAMPLAY_RULES.md">TEAMPLAY_RULES.md</a>.
 Source: <a href="https://github.com/{OWNER}/edopro/tree/teamplay">EDOPro fork</a>,
 <a href="https://github.com/{OWNER}/ygopro-core/tree/teamplay">engine fork</a> (GNU AGPL v3).</p>
 </body></html>
@@ -148,14 +222,22 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--site", required=True, help="checkout of the teamplay-updates Pages repo")
     ap.add_argument("--notes", default="")
+    ap.add_argument("--mac", help="mac.tar.gz from the Mac build on GitHub")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     update_zip = os.path.join(a.out, f"update-v{display_version(a.version)}.zip")
     install_zip = os.path.join(a.out, f"EDOPro-TeamPlay-v{display_version(a.version)}.zip")
     build_update_zip(update_zip, a.bin, a.run)
     count = build_install_zip(install_zip, a.bin, a.run, a.cardscripts)
-    update_site(a.site, a.version, update_zip, install_zip, a.notes)
-    for p in (update_zip, install_zip):
+    zips = [update_zip, install_zip]
+    mac_zips = []
+    if a.mac:
+        mac_zips = [os.path.join(a.out, f"update-mac-v{display_version(a.version)}.zip"),
+                    os.path.join(a.out, f"EDOPro-TeamPlay-v{display_version(a.version)}-mac.zip")]
+        build_mac_update_zip(mac_zips[0], a.mac)
+        build_install_zip(mac_zips[1], a.bin, a.run, a.cardscripts, a.mac)
+    update_site(a.site, a.version, update_zip, install_zip, a.notes, *mac_zips)
+    for p in zips + mac_zips:
         print(f"{os.path.basename(p)}: {os.path.getsize(p) / 1e6:.1f} MB")
     print(f"install zip files: {count}")
 

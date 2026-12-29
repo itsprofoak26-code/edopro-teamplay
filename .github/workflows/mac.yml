@@ -106,19 +106,35 @@ jobs:
             done
           done
           [ -z "$bad" ]
-      # Starts the real app with the files of the newest release beside it
-      - name: Start the game
+      # Installs it the way players do, with the files of the newest release, and starts it
+      - name: Install and start the game
         run: |
           curl -fsSL -o win.zip "$(curl -fsSL https://${{ github.repository_owner }}.github.io/teamplay-updates/latest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["install"])')"
-          mkdir play && unzip -q win.zip -d play && cp -R game/ play/EDOPro-TeamPlay/
-          cd play/EDOPro-TeamPlay && rm -f ygoprodll.exe ocgcore.dll
-          open ./EDOPro-TeamPlay.app
-          sleep 45; screencapture -x ../../start.png || true
-          sleep 45; screencapture -x ../../later.png || true
-          ls; cat error.log 2>/dev/null | tail -30 || true
+          python3 - <<'EOF'
+          import os, sys, zipfile
+          sys.path.insert(0, "tools")
+          import package
+          with zipfile.ZipFile("win.zip") as old, zipfile.ZipFile("mac.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=1) as new:
+              package.add_mac_files(new, "mac.tar.gz", "EDOPro-TeamPlay/")
+              for item in old.infolist():
+                  if item.filename not in ("EDOPro-TeamPlay/ygoprodll.exe", "EDOPro-TeamPlay/ocgcore.dll"):
+                      new.writestr(item, old.read(item))
+          with open("install-mac.sh", "w") as f:
+              f.write(package.INSTALL_MAC.replace("@URL@", "file://" + os.path.abspath("mac.zip")))
+          EOF
+          bash < install-mac.sh
+          here=$PWD; cd ~/Applications/EDOPro-TeamPlay
+          sleep 45; screencapture -x "$here/start.png" || true
+          sleep 45; screencapture -x "$here/later.png" || true
+          ls; ls deck | head -5; tail -30 error.log 2>/dev/null || true
           ls ~/Library/Logs/DiagnosticReports 2>/dev/null || true
           cat ~/Library/Logs/DiagnosticReports/EDOPro*.ips 2>/dev/null | head -c 12000 || true
+          codesign --verify --strict EDOPro-TeamPlay.app
           pgrep -lf EDOPro-TeamPlay.app
+          # Again over the copy that is there: settings stay
+          pkill -f EDOPro-TeamPlay.app; echo "# mine" >> config/system.conf; cd "$here"
+          bash < install-mac.sh; tail -1 ~/Applications/EDOPro-TeamPlay/config/system.conf | grep mine
+          sleep 10; pgrep -lf EDOPro-TeamPlay.app
       - uses: actions/upload-artifact@v6
         if: always()
         with:

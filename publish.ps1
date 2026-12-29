@@ -1,14 +1,14 @@
 # Publishes a new EDOPro Team Play version for friends.
 #   .\publish.ps1 -Notes "What changed"
 # Steps:
-#   1. bumps TEAMPLAY_VERSION (unless -Rebuild: republish the current number, e.g. the first release)
+#   1. bumps and pushes TEAMPLAY_VERSION (unless -Rebuild: republish the current number, e.g. the first release)
 #   2. builds the client with that version and its update URL baked in (Release; -DebugBuild to use Debug)
+#      Meanwhile GitHub builds the Mac version from the pushed branches (-SkipMac: Windows only)
 #   3. packages update-v<N>.zip and EDOPro-TeamPlay-v<N>.zip (tools/package.py)
 #   4. uploads both as GitHub release v<N> of itsprofoak26-code/teamplay-updates
 #   5. pushes the updated check files to that repo's GitHub Pages site, so older clients
 #      offer the update next time they start
-#   6. commits the version bump in this repo
-param([string]$Notes = "", [switch]$Rebuild, [switch]$DebugBuild)
+param([string]$Notes = "", [switch]$Rebuild, [switch]$DebugBuild, [switch]$SkipMac)
 $ErrorActionPreference = 'Stop'
 $root  = $PSScriptRoot
 $gh    = 'C:\Program Files\GitHub CLI\gh.exe'
@@ -37,6 +37,27 @@ if (-not $Rebuild) {
 $display = "$version"   # public version name: the plain build number (v1, v2, ...)
 Write-Host "== Publishing Team Play v$display"
 
+$me = 'itsprofoak26-code/edopro-teamplay'
+$macRun = $null
+if (-not $SkipMac) {
+    # The Mac version is built on GitHub, from what is pushed there
+    if ((git -C $root branch --show-current) -ne 'main') { throw 'publish from the main branch' }
+    foreach ($fork in 'edopro', 'ocgcore') {
+        Invoke-Native git @('-C', "$root\$fork", 'fetch', '-q', '--no-recurse-submodules', 'fork', 'teamplay')
+        if ((git -C "$root\$fork" rev-parse HEAD) -ne (git -C "$root\$fork" rev-parse FETCH_HEAD)) { throw "$fork is not at the pushed teamplay branch" }
+    }
+    Invoke-Native git @('-C', $root, 'add', 'TEAMPLAY_VERSION')
+    Invoke-Native git @('-C', $root, 'commit', '-m', "Publish Team Play v$display") -AllowFail
+    Invoke-Native git @('-C', $root, 'push', 'origin', 'main')
+    $before = & $gh run list -R $me --workflow mac.yml --event workflow_dispatch -L 1 --json databaseId -q '.[0].databaseId'
+    Invoke-Native $gh @('workflow', 'run', 'mac.yml', '-R', $me, '--ref', 'main')
+    for ($i = 0; $i -lt 30 -and (-not $macRun -or $macRun -eq $before); $i++) {
+        Start-Sleep 3
+        $macRun = & $gh run list -R $me --workflow mac.yml --event workflow_dispatch -L 1 --json databaseId -q '.[0].databaseId'
+    }
+    if (-not $macRun -or $macRun -eq $before) { throw 'the Mac build did not start' }
+}
+
 # 2. build
 $cfg = if ($DebugBuild) { 'debug' } else { 'release' }
 if ($DebugBuild) { & "$root\build.ps1" -NoCopy } else { & "$root\build.ps1" -Release -NoCopy }
@@ -51,21 +72,29 @@ Copy-Item "$root\edopro\bin\$cfg\ygoprodll.exe", "$root\edopro\bin\$cfg\ocgcore.
 if (-not (Test-Path $site)) { Invoke-Native $gh @('repo', 'clone', $repo, $site) }
 Invoke-Native git @('-C', $site, 'pull', '--ff-only')
 Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-Invoke-Native python @('-I', "$root\tools\package.py", '--version', "$version", '--bin', "$root\edopro\bin\$cfg",
-    '--run', "$root\run", '--cardscripts', "$root\CardScripts", '--out', $out, '--site', $site, '--notes', $Notes)
+$mac = @()
+if ($macRun) {
+    Write-Host "== Waiting for the Mac build"
+    Invoke-Native $gh @('run', 'watch', "$macRun", '-R', $me, '--exit-status', '--interval', '15')
+    Invoke-Native $gh @('run', 'download', "$macRun", '-R', $me, '-n', 'mac', '-D', "$out\mac")
+    $mac = @('--mac', "$out\mac\mac.tar.gz")
+}
+Invoke-Native python (@('-I', "$root\tools\package.py", '--version', "$version", '--bin', "$root\edopro\bin\$cfg",
+    '--run', "$root\run", '--cardscripts', "$root\CardScripts", '--out', $out, '--site', $site, '--notes', $Notes) + $mac)
 
 # 4. release assets
 $title = "Team Play v$display"
+$macZips = if ($macRun) { @((Join-Path $out "update-mac-v$display.zip"), (Join-Path $out "EDOPro-TeamPlay-v$display-mac.zip")) } else { @() }
 $relNotes = if ($Notes) { $Notes } else { $title }
-Invoke-Native $gh @('release', 'create', "v$display", '--repo', $repo, '--title', $title, '--notes', $relNotes,
-    (Join-Path $out "update-v$display.zip"), (Join-Path $out "EDOPro-TeamPlay-v$display.zip"))
+Invoke-Native $gh (@('release', 'create', "v$display", '--repo', $repo, '--title', $title, '--notes', $relNotes,
+    (Join-Path $out "update-v$display.zip"), (Join-Path $out "EDOPro-TeamPlay-v$display.zip")) + $macZips)
 
 # 5. Pages site
 Invoke-Native git @('-C', $site, 'add', '-A')
 Invoke-Native git @('-C', $site, 'commit', '-m', "Team Play v$display")
 Invoke-Native git @('-C', $site, 'push')
 
-# 6. record the version in this repo (nothing to commit on -Rebuild)
+# 6. record the version in this repo (already done for the Mac build, and nothing new on -Rebuild)
 Invoke-Native git @('-C', $root, 'add', 'TEAMPLAY_VERSION')
 Invoke-Native git @('-C', $root, 'commit', '-m', "Publish Team Play v$display") -AllowFail
 Write-Host "== Published v$display"

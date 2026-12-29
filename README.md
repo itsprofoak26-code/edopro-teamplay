@@ -1,7 +1,7 @@
 # EDOPro Team Play
 
-A 2v2 mode for [EDOPro](https://github.com/edo9300/edopro) where **both teammates play at the same
-time**. Each duelist has their own hand, Deck and Extra Deck. The field, GY, banished zone and LP
+A team mode for [EDOPro](https://github.com/edo9300/edopro) where **teammates play at the same
+time**, with two, three or four teams. Each duelist has their own hand, Deck and Extra Deck. The field, GY, banished zone and LP
 are shared by the team.
 
 - Rules: [TEAMPLAY_RULES.md](TEAMPLAY_RULES.md)
@@ -28,6 +28,11 @@ This repo holds the rules, scripts and tests. The source trees are separate chec
 powershell -ExecutionPolicy Bypass -File .\tests\run_core_test.ps1   # headless rules tests
 .\tests\runners\all.ps1             # after a Release build: game client, host and random duels (needs tests/bin set up)
 ```
+
+## Mac
+
+`.github/workflows/mac.yml` builds the Mac app on GitHub (Intel and Apple Silicon in one), tests the engine
+and starts the game there. `publish.ps1` runs it and ships the result.
 
 ## Licence
 

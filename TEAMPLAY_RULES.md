@@ -1,4 +1,4 @@
-# Team Play Mode — Rules (draft v0.5)
+# Team Play Mode — Rules (draft v0.6)
 
 A team mode where **all teammates are active at the same time**. Teams have 1 to 3 duelists
 (2v2, 3v3, 3v2, ...). The rules engine still sees two players (team 0 and team 1); each team's
@@ -202,17 +202,26 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 - A team loses when its shared LP reaches 0.
 - A team loses when **any** of its duelists must draw from an empty Deck.
 
-## Three teams (3-way)
+## Three or four teams (3-way, 4-way)
 
-Three teams of 1 to 3 duelists on one field. Everything else in this document still applies, with
-"the opponent" meaning every opposing team. Four teams are not built yet.
+Three or four teams of 1 to 3 duelists on one field. Everything else in this document still applies, with
+"the opponent" meaning every opposing team.
 
-**Hosting.** Choose *3-way* in the Mode menu. All teams have the same size. The first team is drawn
-at random, and turns go clockwise. There are no WindBots.
+**Hosting.** Choose *3-way* or *4-way* in the Mode menu. All teams have the same size. There are no
+WindBots.
 
-**Board.** A triangle: your team at the bottom, the next team at the upper left, the one after it at
+**Who goes first.** Every team rolls a die. If teams tie for the highest roll, only those teams roll
+again, until one is highest. That team picks who goes first (any of its duelists may answer, the first
+answer counts). Turns then go clockwise. A rematch rolls again.
+
+**Board, 3 teams.** A triangle: your team at the bottom, the next team at the upper left, the one after it at
 the upper right. Each team has 5 Monster Zones, 5 Spell & Trap Zones and a Field Zone. Each of the 3
-Extra Monster Zones is shared by the two teams next to it. A panel shows each team's LP, duelists,
+Extra Monster Zones is shared by the two teams next to it.
+
+**Board, 4 teams.** A square: your team at the bottom, then clockwise left, top and right. Each of the 4
+Extra Monster Zones is shared by two neighbours. Teams opposite each other share none.
+
+A panel shows each team's LP, duelists,
 time, turn and Battle Token.
 
 **Attacks**
