@@ -234,7 +234,8 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 					Wait(1500); Idle();
 					hold = true; Idle();
 					std::printf("  undo: %s\n", r.undos_done > before ? "done" : r.undos_rejected ? "refused" : "nothing happened");
-					if(r.undos_done == before && !r.undos_rejected) Fail("the undo went nowhere");
+					bool nothing = false; OnMain([&] { nothing = !std::wcscmp(mainGame->stHintMsg->getText(), L"Nothing to undo this turn"); }); // the action before ended the turn
+					if(r.undos_done == before && !r.undos_rejected && !nothing) Fail("the undo went nowhere");
 					Shot("09_after_undo");
 					CompareBoards("after the undo");
 					hold = false;
