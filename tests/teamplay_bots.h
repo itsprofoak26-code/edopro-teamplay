@@ -49,6 +49,9 @@ struct Bot {
 	int tries{}, starts{}, resets{}, errors{};
 	int winner{ -1 };
 	std::map<int, int> seen;
+	int toggling{ 0 };             // switched it ON and OFF again: prompts around that time do not count (the switch may only arrive with the next prompt)
+	bool hides{ false };           // "Partner: OFF": only wants the prompts that are for them
+	std::vector<std::pair<uint8_t, uint32_t>> hand; // whose each card in the team's hand is, and which card
 	void Send(uint8_t proto, const void* data = nullptr, size_t len = 0) {
 		std::vector<uint8_t> b(3 + len);
 		const uint16_t n = static_cast<uint16_t>(len + 1);
@@ -82,6 +85,8 @@ struct Room {
 	bool team_out[4]{};
 	int waiting_out{ -1 };
 	bool rejected{ false };
+	bool partner_off{ false }; // the last duelist of each team plays with Partner: OFF
+	int own_chains{}, foreign_chains{}, waits{}, takeovers{}, toggles{};
 	bool quit_midway{ false }; // one team gives up while it is choosing cards; the host has to finish that for it
 	int dice_winner{ -1 }, rolls{}, first_pick{ -1 };
 	bool client_picks{ false }; // the real client answers for the first team when it wins the roll
@@ -123,9 +128,53 @@ struct Room {
 		for(auto& b : bots)
 			if(b.open && b.held && !b.prompt.empty() && (!release_filter || release_filter(b, b.prompt.data()))) { answer(b.prompt.data(), teams, rng, b.tries, b.out); Answer(b); }
 	}
+	// "Partner: OFF": a "chain?" window about the hand must offer something of this duelist's own
+	void CheckOwn(const Bot& b, const uint8_t* m, size_t len) {
+		if(!b.hides || b.toggling || m[0] != MSG_SELECT_CHAIN || len < 16) return;
+		uint32_t n; std::memcpy(&n, m + 12, 4);
+		bool mine = !n;
+		for(uint32_t i = 0; i < n; ++i) {
+			const uint8_t* place = m + 16 + i * 23 + 4;
+			uint32_t seq, code; std::memcpy(&seq, place + 2, 4); std::memcpy(&code, place - 4, 4);
+			// Cannot tell from here (or the hand has changed since we were last told about it)
+			if(place[1] != LOCATION_HAND || seq >= b.hand.size() || b.hand[seq].second != code) return;
+			mine = mine || b.hand[seq].first == b.type % size;
+		}
+		if(n) ++(mine ? own_chains : foreign_chains);
+		if(!mine) { std::printf("  bot %d duelist %d, prompt %d, options:", b.id, b.type % size, prompts); for(size_t i = 0; i < len; ++i) std::printf(" %d", m[i]); std::printf(" / hand:"); for(auto& c : b.hand) std::printf(" %d:%u", c.first, c.second); std::printf("\n"); }
+	}
 	void Game_(Bot& b, const uint8_t* m, size_t len) {
 		++b.seen[m[0]];
+		CheckOwn(b, m, len);
 		switch(m[0]) {
+		case MSG_TEAM_INFO:
+			b.hides = partner_off && b.team >= 0 && b.id % size == size - 1;
+			return;
+		case MSG_TEAM_PROMPT_WAIT:
+			++waits;
+			if(b.toggling) --b.toggling;
+			else if(partner_off && rng() % 10 == 0) {
+				// While waiting: switch to ON (the open prompt arrives) and back to OFF (it goes away again)
+				for(const uint8_t show : { uint8_t{ 1 }, uint8_t{ 0 } }) b.Send(CTOS_TEAM_PROMPT_PREF, &show, 1);
+				++toggles; b.toggling = 3;
+			}
+			return;
+		case MSG_TEAM_TAKEOVER: ++takeovers; return;
+		case MSG_UPDATE_DATA: {
+			if(b.team < 0 || TeamIndex(m[1]) != b.team || m[2] != LOCATION_HAND) return;
+			b.hand.clear();
+			uint8_t whose = 0xff; uint32_t code = 0;
+			for(size_t at = 7; at + 2 <= len;) {
+				uint16_t part; std::memcpy(&part, m + at, 2); at += 2;
+				if(part < 4) { b.hand.emplace_back(uint8_t{ 0xff }, 0u); continue; }
+				uint32_t flag; std::memcpy(&flag, m + at, 4);
+				if(flag == QUERY_DUELIST) whose = m[at + 4];
+				if(flag == QUERY_CODE) std::memcpy(&code, m + at + 4, 4);
+				if(flag == QUERY_END) { b.hand.emplace_back(whose, code); whose = 0xff; code = 0; }
+				at += part;
+			}
+			return;
+		}
 		case MSG_START: {
 			++b.starts;
 			const uint8_t who = m[1];
@@ -294,6 +343,7 @@ struct Room {
 	}
 	void Ready() {
 		for(int i = 0; i < Seats(); ++i) { Deck(bots[i]); bots[i].Send(CTOS_HS_READY); }
+		if(partner_off) for(int i = size - 1; i < Seats(); i += size) { const uint8_t show = 0; bots[i].Send(CTOS_TEAM_PROMPT_PREF, &show, 1); }
 		// The host only starts once everybody's "ready" has been handled
 		for(int i = 0; i < 50; ++i) { Pump(); Sleep(2); }
 		bots[0].Send(CTOS_HS_START);
@@ -332,6 +382,11 @@ struct Room {
 		std::printf("  duel: %d prompts, %d retries, %d tokens, %d teams out%s, won by %d; undo asked %d, done %d, refused %d; %d hidden cards shown\n",
 		            prompts, retries, tokens, outs, surrendering ? " (gave up)" : "", win, undos_asked, undos_done, undos_rejected, leaks);
 		if(leaks) Fail("hidden cards were sent to another team");
+		if(partner_off) {
+			std::printf("  Partner: OFF: waited %d times, %d windows with something of their own, %d with only a teammate's cards, %d offered after 30 s, switched %d times\n", waits, own_chains, foreign_chains, takeovers, toggles);
+			if(foreign_chains > takeovers) Fail("a duelist with Partner: OFF was asked about a teammate's cards");
+			if(!waits && size > 1) Fail("Partner: OFF never hid anything");
+		}
 		std::fflush(stdout);
 		if(!ok) for(auto& b : bots) std::printf("    bot %d seat %d team %d open %d over %d prompt %d resets %d\n", b.id, b.type, b.team, b.open, b.over, b.prompt.empty() ? -1 : b.prompt[0], b.resets);
 		return ok;

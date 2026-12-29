@@ -9,5 +9,5 @@ $j+=Start-Job {param($s) "2-team duels against v18"; & "$s\fuzz.ps1" -Teams 2 -J
 $j+=Start-Job {param($s) "3-team duels"; & "$s\fuzz.ps1" -Teams 3 -Jobs 3 -Count 4 -First 7000 -Lines 30} -ArgumentList $s
 $null=$j|Wait-Job -Timeout 130; $j|Receive-Job; $j|Remove-Job -Force; $j=@()
 $j+=Start-Job {param($s) "4-team duels"; & "$s\fuzz.ps1" -Teams 4 -Jobs 3 -Count 3 -First 7000 -Lines 30} -ArgumentList $s
-$j+=Start-Job {param($s) "suites"; & "$s\suites.ps1" -Names core,choice,linger,lock,practice,multiway -Lines 2} -ArgumentList $s
+$j+=Start-Job {param($s) "suites"; & "$s\suites.ps1" -Names core,choice,droll,linger,lock,practice,multiway -Lines 2} -ArgumentList $s
 $null=$j|Wait-Job -Timeout 130; $j|Receive-Job; $j|Remove-Job -Force

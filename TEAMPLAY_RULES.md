@@ -98,9 +98,14 @@ reaches a Deck or hand, which can be while it resolves. Choosing a duelist is a 
 targeting**. It does not interact with "cannot be targeted" or "change the target player".
 
 ### Triggered by one duelist's cards
-When an effect is triggered by cards that are now in **one duelist's** hand, Deck or Extra Deck
-(e.g. "if your opponent adds a card from their Deck to their hand"), that duelist is the choice
-for their team. Nobody is asked, and the choice is announced.
+When an effect is triggered by cards in **one duelist's** hand, Deck or Extra Deck (e.g. "if your
+opponent adds a card from their Deck to their hand"), that duelist is the choice for their team.
+Nobody is asked, and the choice is announced. What counts is who had the cards when it happened,
+even if they have been discarded or played since.
+
+If several teammates did it one after the other, the effect can be used once for each: the options
+read "Respond to [name]", in the order it happened. If it happened to all of them at once, the
+whole team is affected.
 
 ### Lingering effects ("for the rest of this turn…")
 Restrictions and other lasting effects an effect creates (e.g. "neither player can add cards from
@@ -112,6 +117,7 @@ Restrictions a card puts on its own user follow the next section instead.
 
 E.g. **Droll & Lock Bird** (activated from the hand) locks only the duelist who added the card
 and the duelist who activated Droll. Their teammates can still add from the Deck and draw.
+The cards of whoever is locked show a padlock; point at one to see which card did it.
 
 Those lasting effects keep that binding whenever they act later, even outside a chain and after
 the card has left the hand. E.g. **Mulcharmy Fuwalos**: every "draw 1 each time…" draw comes from
@@ -169,11 +175,18 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 
 - A prompt **belongs** to the teammate who started the action: who chose the summon, activation
   or attack, or activated that chain link. That covers its costs, targets, duelist choices and
-  resolution prompts. The action menus and "chain?" windows always go to both teammates.
+  resolution prompts.
+- A "chain?" window (and "use this effect?") belongs to whoever has a card to use in it: the holder
+  of a hand card, the duelist who played a card on the field, the owner of a card in the GY or
+  banished. If several teammates have one, all of them are asked.
+- When another team's effect makes your team choose among one duelist's hand, Deck or Extra Deck
+  cards, the prompt belongs to that duelist.
+- The Main Phase and Battle Phase action menus always go to every teammate.
 - The **Partner prompts** button (ON by default) decides whether *you* also see prompts that
   belong to your teammate. It only changes what you see; your teammate has their own setting.
   - ON: you get them too, and the first of you to answer wins.
   - OFF: you see "Waiting for [name]…" and the duel waits for your teammate.
+  - Switching it during a duel also applies to the prompt that is open right now.
 - If the owner hasn't answered within **30 seconds**, the prompt is offered to the teammate too.
 
 ## Undo
@@ -250,6 +263,14 @@ team has passed in a row.
 - After a duel somebody left, the room closes instead of asking for a rematch.
 
 **Undo** needs a yes from every opposing team still in the duel.
+
+**Looking around the board.**
+- **Full field** shows every team, **My field** only yours (buttons left of the board).
+- Click a team's name panel to show only that team's field; click it again for the full field.
+- Zoom with the mouse wheel (around the cursor) or the **+** and **-** buttons; move the board by
+  dragging it with the left or middle mouse button.
+- Keys: **0** full field, **1** to **4** that team's field, **+** and **-** zoom.
+- If you have to choose something that is out of sight, the view moves to it and goes back afterwards.
 
 ## Architecture (Option B)
 

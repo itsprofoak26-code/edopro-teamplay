@@ -39,6 +39,7 @@ int main(int argc, char** argv) {
 		if(!NetServer::StartServer(port)) { Fail("cannot start the host"); break; }
 		Room room(teams, size, seed);
 		room.quit_midway = seed % 2 != 0;
+		room.partner_off = size > 1;
 		if(room.Open(port)) {
 			// Every third room somebody leaves in the middle; the others play a rematch
 			const bool leave = i % 3 == 2 && teams > 2;

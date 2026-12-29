@@ -181,12 +181,23 @@ static irr::core::position2di OnScreen(const irr::video::S3DVertex* quad) {
 	return mainGame->smgr->getSceneCollisionManager()->getScreenCoordinatesFrom3DPosition(c, mainGame->camera);
 }
 // Every zone on the board: pointing at its middle has to find that zone
-static void CheckHover() {
+// (only = one side, whose zones must also be in sight and clear of everything else on the screen)
+static void CheckHover(int only = -1) {
 	int bad = 0, all = 0;
 	OnMain([&] {
 		auto& field = mainGame->dField;
 		auto check = [&](const irr::video::S3DVertex* quad, int side, int location, uint32_t sequence, const char* name) {
 			const auto p = OnScreen(quad);
+			if(only >= 0) {
+				if(side != only) return;
+				auto* root = mainGame->env->getRootGUIElement();
+				const auto board = mainGame->Resize(304, 0, 1024, 615);
+				auto* top = root->getElementFromPoint(p);
+				if(!board.isPointInside(p) || (top != root && top != mainGame->wPhase)) {
+					++bad;
+					std::printf("    %s %u of side %d at %d,%d is covered (type %d id %d)\n", name, sequence, side, p.X, p.Y, top ? top->getType() : -1, top ? top->getID() : -1);
+				}
+			}
 			field.GetHoverField(irr::core::vector2di(p.X, p.Y));
 			++all;
 			if(field.hovered_location == LOCATION_HAND) return; // a card in hand on top
@@ -205,6 +216,73 @@ static void CheckHover() {
 	});
 	std::printf("  pointing: %d zones checked, %d wrong\n", all, bad);
 	if(bad) Fail("pointing at a zone finds another one");
+}
+
+// Three or four teams: zooming, moving, one team's field and back
+static Game::BoardView View() { Game::BoardView v; OnMain([&] { v = mainGame->board_view; }); return v; }
+static void Settle() { WaitFor([] { return mainGame->board_view == mainGame->board_view_target; }, 3000, "the board to stop moving"); Frames(2); }
+static void Drag(int x1, int y1, int x2, int y2) {
+	Mouse(irr::EMIE_MOUSE_MOVED, x1, y1); Mouse(irr::EMIE_LMOUSE_PRESSED_DOWN, x1, y1); Frames(1);
+	for(int i = 1; i <= 5; ++i) {
+		OnMain([=] {
+			irr::SEvent e{}; e.EventType = irr::EET_MOUSE_INPUT_EVENT; e.MouseInput.Event = irr::EMIE_MOUSE_MOVED; e.MouseInput.ButtonStates = irr::EMBSM_LEFT;
+			e.MouseInput.X = x1 + (x2 - x1) * i / 5; e.MouseInput.Y = y1 + (y2 - y1) * i / 5; mainGame->device->postEventFromUser(e);
+		});
+		Frames(1);
+	}
+	Mouse(irr::EMIE_LMOUSE_LEFT_UP, x2, y2); Frames(2);
+}
+static void Key(irr::EKEY_CODE key) {
+	OnMain([=] {
+		mainGame->env->setFocus(mainGame->env->getRootGUIElement());
+		for(bool down : { true, false }) { irr::SEvent e{}; e.EventType = irr::EET_KEY_INPUT_EVENT; e.KeyInput.Key = key; e.KeyInput.PressedDown = down; mainGame->device->postEventFromUser(e); }
+	});
+}
+static void CheckView() {
+	int sides = 0; OnMain([&] { sides = mainGame->Sides(); });
+	auto Where = [](int side, int zone) { irr::core::position2di p; OnMain([&] { p = OnScreen(matManager.vFieldMzone[side][zone]); }); return p; };
+	// The wheel: what is under the mouse stays there
+	const auto before = Where(0, 1);
+	for(int i = 0; i < 4; ++i) OnMain([&] {
+		irr::SEvent e{}; e.EventType = irr::EET_MOUSE_INPUT_EVENT; e.MouseInput.Event = irr::EMIE_MOUSE_WHEEL; e.MouseInput.Wheel = 1.f; e.MouseInput.X = before.X; e.MouseInput.Y = before.Y;
+		mainGame->device->postEventFromUser(e);
+	});
+	Settle();
+	const auto after = Where(0, 1);
+	if(View().zoom < 1.5f) Fail("the wheel does not zoom");
+	if(std::abs(after.X - before.X) > 2 || std::abs(after.Y - before.Y) > 2) Fail("zooming moves the point under the mouse");
+	Shot("05_view_wheel");
+	Drag(620, 300, 680, 350);
+	const auto moved = Where(0, 1);
+	if(std::abs(moved.X - after.X - 60) > 2 || std::abs(moved.Y - after.Y - 50) > 2) { std::printf("    moved by %d,%d\n", moved.X - after.X, moved.Y - after.Y); Fail("the board does not follow the mouse"); }
+	Drag(620, 300, 623, 302); // an unsteady click
+	if(Where(0, 1) != moved) Fail("a click moves the board");
+	for(int i = 0; i < 6; ++i) Drag(980, 300, 320, 300); // it can't be lost
+	bool seen = false;
+	OnMain([&] { for(int s = 0; s < sides; ++s) for(int z = 0; z < 7; ++z) seen = seen || mainGame->Resize(304, 0, 1024, 640).isPointInside(OnScreen(matManager.vFieldMzone[s][z])); });
+	if(!seen) Fail("the board was moved out of sight");
+	Click(mainGame->btnViewMine, "My field"); Settle();
+	Shot("05_view_mine");
+	CheckHover(0);
+	for(int s = 1; s < sides; ++s) {
+		irr::core::position2di p; int number = 0;
+		OnMain([&] { p = mainGame->TeamPanelRect(s).getCenter(); number = mainGame->dInfo.LobbyTeam(mainGame->CoreTeam(s)); });
+		if(s == 1) ClickAt(p.X, p.Y); else Key(static_cast<irr::EKEY_CODE>(irr::KEY_KEY_0 + number));
+		Settle();
+		Shot("05_view_side" + std::to_string(s));
+		int shown = -1; OnMain([&] { shown = mainGame->board_view_side; });
+		if(shown != s) Fail("side " + std::to_string(s) + " cannot be shown by itself");
+		CheckHover(s);
+		if(s == 1) { ClickAt(p.X, p.Y); Settle(); if(View() != Game::BoardView{}) Fail("clicking the panel again does not show every field"); }
+	}
+	const float zoom = View().zoom;
+	Click(mainGame->btnViewIn, "+"); Settle(); if(View().zoom <= zoom) Fail("+ does not zoom in");
+	Click(mainGame->btnViewOut, "-"); Click(mainGame->btnViewOut, "-"); Settle();
+	if(View().zoom >= zoom) Fail("the buttons do not zoom");
+	Click(mainGame->btnViewFull, "Full field"); Settle();
+	if(View() != Game::BoardView{}) Fail("the full field is not shown again");
+	if(Where(0, 1) != before) Fail("the full field is not where it was");
+	std::printf("  board view checked\n");
 }
 
 static std::mutex room_lock;

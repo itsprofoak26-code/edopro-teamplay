@@ -21,11 +21,13 @@ static bool ClickZone(Bot& mate) {
 	if(open.empty() || count > 1) return false;
 	auto pick = open[room->rng() % open.size()];
 	for(auto& z : open) if(z[1] == LOCATION_MZONE && z[2] >= 5) pick = z; // the shared zones are the interesting ones
+	if(room->teams > 2) { Frames(3); Settle(); }
 	irr::core::position2di p;
 	OnMain([&] {
 		p = OnScreen(pick[1] == LOCATION_MZONE ? matManager.vFieldMzone[pick[0]][pick[2]] : matManager.getSzone()[pick[0]][pick[2]]);
 	});
 	static int pictures = 0;
+	OnMain([&] { if(!mainGame->Resize(304, 0, 1024, 640).isPointInside(p)) Fail("the zone to click is out of sight"); });
 	if(pictures++ < 2) Shot("07_zones" + std::to_string(pictures));
 	ClickAt(p.X, p.Y);
 	for(int t = 0; t < 300; ++t) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(mate.prompt != m || !mate.held) { std::printf("  clicked zone %x-%d of side %d\n", pick[1], pick[2], pick[0]); return true; } }
@@ -183,6 +185,11 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	Shot("05_start");
 	CompareBoards("at the start");
 	CheckHover();
+	if(teams > 2) {
+		CheckView();
+		// Play on with only our field, or another one: whatever is to be clicked has to come into sight
+		if(clicking) { OnMain([&] { mainGame->ShowSideOnly(seed % 2 ? 0 : 1); }); Settle(); }
+	}
 	Mouse(irr::EMIE_MOUSE_MOVED, 480, 634); // off the zones
 	const int steps = 4;
 	int zones = 0, zones_asked = 0;
