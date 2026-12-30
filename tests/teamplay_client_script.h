@@ -127,6 +127,11 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 		mainGame->ebTimeLimit->setText(L"180");
 		mainGame->ebServerName->setText(L"Test room");
 	});
+	if(mode == "gone") OnMain([&] { mainGame->ebStartLP->setText(std::to_wstring(300 + seed % 4 * 500).data()); });
+	OnMain([&] {
+		if(mainGame->chkUndoAsk->isChecked() || !mainGame->chkUndoAsk->isVisible()) Fail("undo without asking must be the default, and shown for Team Play");
+		mainGame->chkUndoAsk->setChecked(seed % 2 && mode != "click");
+	});
 	Shot("02_host");
 	if(!Click(mainGame->btnHostConfirm, "OK")) return;
 	if(!WaitFor([] { return mainGame->wHostPrepare->isVisible() && mainGame->dInfo.isInLobby; }, 5000, "the room")) return;
@@ -158,7 +163,9 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	static std::atomic<bool> stop_menu{ false };
 	r.may_answer = [clicking, &mate](Bot& b, const uint8_t* m) { return !hold && !(clicking && b.team == mate.team && (m[0] == MSG_SELECT_PLACE || (stop_menu && m[0] == MSG_SELECT_IDLECMD))); };
 	r.release_filter = r.may_answer;
-	r.limit = 0; // the simulated players ask for no undo themselves
+	r.out_and_gone = mode == "gone"; // knocked-out players leave, and the others undo a lot
+	r.limit = r.out_and_gone ? 1 << 30 : 0; // else the simulated players ask for no undo themselves
+	int next_out = teams - 1;
 	r.client_picks = clicking;
 	if(!Click(mainGame->btnHostPrepStart, "Start")) return;
 	if(teams > 2) {
@@ -223,6 +230,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	Mouse(irr::EMIE_MOUSE_MOVED, 480, 634); // off the zones
 	const int steps = 4;
 	int zones = 0, zones_asked = 0;
+	int chain_off_turn = 0, tips = 0;
 	for(int i = 1; (i <= steps || (clicking && zones < 3 && i <= 12)) && !r.bots[spectator].over; ++i) {
 		int target;
 		{ std::lock_guard<std::mutex> g(room_lock); target = r.prompts + prompts / steps; }
@@ -230,6 +238,12 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 		for(int t = 0; t < 2000; ++t) {
 			Sleep(10);
 			bool zone = false;
+			if(r.out_and_gone && t % 10 == 0) {
+				int own = 0; OnMain([&] { own = mainGame->CoreTeam(0); });
+				{ std::lock_guard<std::mutex> g(room_lock); r.OutAndGone(next_out, 1, own); }
+				bool asked = false; OnMain([&] { asked = DuelClient::team_undo_query && mainGame->btnYes->isTrulyVisible(); });
+				if(asked) Click(mainGame->btnYes, "Yes, undo");
+			}
 			{ std::lock_guard<std::mutex> g(room_lock); if(r.prompts >= target || r.bots[spectator].over) break; zone = clicking && Asked(mate) == MSG_SELECT_PLACE; }
 			if(zone) { ++zones_asked; Idle(); if(ClickZone(mate)) ++zones; else { std::lock_guard<std::mutex> g(room_lock); if(mate.held) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); } } }
 		}
@@ -238,10 +252,39 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 		const auto name = "after " + std::to_string(r.prompts) + " prompts";
 		State(name.c_str());
 		Shot("06_play" + std::to_string(i));
+		// The mouse over each team's name: total ATK and restrictions
+		for(int side = 0; side < teams && !r.bots[spectator].over; ++side) {
+			irr::core::vector2di at; OnMain([&] { at = (teams > 2 ? mainGame->TeamPanelRect(side) : side ? mainGame->Resize(689, 8, 991, 51) : mainGame->Resize(327, 8, 630, 51)).getCenter(); });
+			bool restricted = false;
+			Mouse(irr::EMIE_MOUSE_MOVED, 480, 634); Frames(1); Mouse(irr::EMIE_MOUSE_MOVED, at.X, at.Y); Frames(2);
+			OnMain([&] {
+				restricted = false; int64_t want = 0;
+				for(auto* c : mainGame->dField.mzone[side]) if(c && (c->position & POS_FACEUP_ATTACK)) want += std::max(0, c->attack);
+				const std::wstring tip = mainGame->stTip->isVisible() ? mainGame->stTip->getText() : L"";
+				if(tip.find(epro::format(L"Total ATK: {} ", want)) == std::wstring::npos) Fail("no total ATK over a team's name");
+				restricted = tip.find(L"No restrictions") == std::wstring::npos;
+				std::printf("  tip of side %d: %s\n", side, BufferIO::EncodeUTF8(tip).data());
+			});
+			if(restricted && tips++ < 3) Shot("06_tip" + std::to_string(i) + "_" + std::to_string(side));
+		}
+		Mouse(irr::EMIE_MOUSE_MOVED, 480, 634); Frames(1);
+		// "Chain off" ends when the own turn begins
+		OnMain([&] {
+			auto* off = mainGame->btnChainIgnore;
+			if(mainGame->dInfo.player_type >= mainGame->dInfo.team1 + mainGame->dInfo.team2) return;
+			if(chain_off_turn && mainGame->dInfo.team_turn_mine && mainGame->dInfo.turn > chain_off_turn) {
+				std::printf("  own turn: chain off is %s\n", off->isPressed() ? "still on" : "back to normal");
+				if(off->isPressed()) Fail("chain off outlasts the start of the own turn");
+				chain_off_turn = 0;
+			} else if(!mainGame->dInfo.team_turn_mine) {
+				off->setPressed(true); off->setSubElement(true); chain_off_turn = mainGame->dInfo.turn;
+			}
+		});
 		if(r.bots[spectator].over) break;
 		CompareBoards(name.c_str());
 		DrawingSpeed(400);
 	}
+	if(r.out_and_gone) std::printf("  undone after somebody left: %d\n", r.undone_after_leaving);
 	if(r.bots[spectator].over) std::printf("  the duel ended early: %s\n", r.retries ? "too many wrong answers" : "won");
 	if(clicking && !r.bots[spectator].over) {
 		std::printf("  %d zones clicked, %d asked\n", zones, zones_asked);
@@ -315,7 +358,12 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 			Idle();
 			State("a team gave up");
 			Shot("10_team_out");
-			if(!r.team_out[team]) Fail("the team that gave up is still in");
+			if(!r.team_out[team] && !r.bots[spectator].over) { // over: it was the last one but one
+				Fail("the team that gave up is still in");
+				std::lock_guard<std::mutex> g(room_lock);
+				std::printf("  team %d; %d prompts, %d undos done, %d asked\n", team, r.prompts, r.undos_done, r.undos_asked);
+				for(auto& b : r.bots) std::printf("  bot %d: team %d, open %d, over %d, catching %d, held %d, prompt %d\n", b.id, b.team, b.open, b.over, b.catching, b.held, b.prompt.empty() ? -1 : b.prompt[0]);
+			}
 			if(!r.bots[spectator].over) CompareBoards("with a team out");
 		}
 	}

@@ -93,11 +93,18 @@ struct Room {
 	int dice_winner{ -1 }, rolls{}, order_pick{ -1 }; // turn order (PackTeamOrder)
 	bool client_picks{ false }; // the real client answers for the first team when it wins the roll
 	std::vector<uint8_t> dice_seen;
+	bool out_and_gone{ false }; // teams go out early, their players leave, and the others undo a lot
+	int undone_after_leaving{};
+	bool just_gone{ false }; // take back the very action that defeated a team whose players have left
 	int limit;
 	std::function<bool(Bot&, const uint8_t*)> may_answer; // unset: always
 	std::function<bool(Bot&, const uint8_t*)> release_filter;
 	explicit Room(int t, int d, uint32_t sd) : teams(t), size(d), seed(sd), rng(sd), bots(t * d + 1), limit(300) {}
 	int Seats() const { return teams * size; }
+	// So few that teams are really defeated, by an action that is then taken back
+	int StartLP() const { return out_and_gone ? 300 + static_cast<int>(seed % 4) * 500 : 8000; }
+	// Every other room: the opponents have to agree to an undo. Else it happens at once.
+	uint8_t UndoAsk() const { return seed % 2; }
 	void Deck(Bot& b) {
 		std::vector<uint16_t> sets;
 		for(auto& s : by_set) if(s.second.size() >= 8) sets.push_back(s.first);
@@ -213,7 +220,7 @@ struct Room {
 			if(m[1] == TEAM_UNDO_ASK) { const uint8_t yes = rng() % 100 < 85 ? 1 : 2; b.Send(CTOS_TEAM_UNDO, &yes, 1); }
 			else if(m[1] == TEAM_UNDO_REJECTED && b.id == Seats()) ++undos_rejected;
 			else if(m[1] == TEAM_UNDO_NOTHING && !b.prompt.empty()) { answer(b.prompt.data(), teams, rng, 0, b.out); Answer(b); }
-			else if(m[1] == TEAM_UNDO_RESET) { if(b.id == Seats()) std::fill(std::begin(team_out), std::end(team_out), false); ++b.resets; b.prompt.clear(); if(b.id == Seats()) ++undos_done; }
+			else if(m[1] == TEAM_UNDO_RESET) { if(b.id == Seats()) std::fill(std::begin(team_out), std::end(team_out), false); ++b.resets; b.prompt.clear(); if(b.id == Seats()) { ++undos_done; if(left) ++undone_after_leaving; } }
 			return;
 		case MSG_RETRY: b.over = true; b.winner = -3; if(!rejected) { rejected = true; ++retries; std::printf("  five answers rejected\n"); for(auto& h : history) std::printf("    %s\n", h.c_str()); } return; // five bad answers in a row: the host calls a draw
 		default: break;
@@ -233,7 +240,7 @@ struct Room {
 		}
 		if(may_answer && !may_answer(b, m)) { b.held = true; return; }
 		// Once in a while an undo instead of an answer
-		if((m[0] == MSG_SELECT_IDLECMD || m[0] == MSG_SELECT_BATTLECMD) && prompts < limit && rng() % 15 == 0) { const uint8_t ask = 0; b.Send(CTOS_TEAM_UNDO, &ask, 1); ++undos_asked; return; }
+		if((m[0] == MSG_SELECT_IDLECMD || m[0] == MSG_SELECT_BATTLECMD) && prompts < limit && (just_gone || rng() % (out_and_gone ? 4 : 15) == 0)) { const uint8_t ask = 0; b.Send(CTOS_TEAM_UNDO, &ask, 1); ++undos_asked; just_gone = false; return; }
 		Answer(b);
 	}
 	// Everybody sees the same roll; the highest one wins, and only teams that share it roll again
@@ -326,8 +333,8 @@ struct Room {
 			if(i == 0) {
 				CTOS_CreateGame g{};
 				const uint64_t flags = DUEL_MODE_MR5 | DUEL_TEAM_PLAY;
-				g.info.rule = 4; g.info.duel_rule = 5; g.info.no_check_deck_content = 1; g.info.team_count = static_cast<uint8_t>(teams > 2 ? teams : 0);
-				g.info.start_lp = 8000; g.info.start_hand = 5; g.info.draw_count = 1; g.info.time_limit = 180;
+				g.info.rule = 4; g.info.duel_rule = 5; g.info.no_check_deck_content = 1; g.info.team_count = static_cast<uint8_t>(teams > 2 ? teams : 0); g.info.undo_ask = UndoAsk();
+				g.info.start_lp = StartLP(); g.info.start_hand = 5; g.info.draw_count = 1; g.info.time_limit = 180;
 				g.info.duel_flag_low = static_cast<uint32_t>(flags); g.info.duel_flag_high = static_cast<uint32_t>(flags >> 32);
 				g.info.handshake = SERVER_HANDSHAKE; g.info.version = version; g.info.team1 = g.info.team2 = size; g.info.best_of = 1;
 				g.info.sizes = { { 40, 60 }, { 0, 15 }, { 0, 15 } };
@@ -357,6 +364,14 @@ struct Room {
 		for(int i = 0; i < 50; ++i) { Pump(); Sleep(2); }
 		bots[0].Send(CTOS_HS_START);
 	}
+	// `keep`: this many teams stay in besides the last one; the players of `spared` do not go
+	void OutAndGone(int& next_out, int keep, int spared = 0) {
+		if(next_out > keep && prompts > 80 * (teams - next_out)) {
+			if(next_out != spared && seed % 4 > 2) for(int i = 1; i < Seats(); ++i) if(bots[i].open && bots[i].team == next_out) { bots[i].Send(CTOS_SURRENDER); surrendering = true; break; }
+			--next_out;
+		}
+		for(int i = 1; i < Seats(); ++i) if(bots[i].open && bots[i].team != spared && bots[i].team >= 0 && team_out[bots[i].team] && !bots[i].catching) { bots[i].Close(); left = just_gone = true; }
+	}
 	bool Play(int leaver) {
 		for(auto& b : bots) { b.over = false; b.rematch = false; b.winner = -1; b.prompt.clear(); }
 		prompts = 0; rejected = false; surrendering = false; waiting_out = -1;
@@ -370,6 +385,7 @@ struct Room {
 		auto last_action = std::chrono::steady_clock::now();
 		const bool ok = Until([&] {
 			if(leaver >= 0 && prompts > 60 && bots[leaver].open) { bots[leaver].Close(); left = true; }
+			if(out_and_gone) OutAndGone(next_out, 1);
 			// The teams give up one after the other; each has to be seen going out before the next one does
 			if(prompts > limit && next_out > 0) {
 				const bool gone = waiting_out >= 0 && team_out[waiting_out];

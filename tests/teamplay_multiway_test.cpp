@@ -96,6 +96,33 @@ function c3001.initial_effect(c)
 	-- Summons counted for Nibiru: 5 by the user; 3 by the user and 2 by the next team; 5 by each
 	local function count(team,n) for i=1,n do Duel.RegisterFlagEffect(team,27204311,0x40000200,0,1) end end
 	ign(16,function(e,tp) count(tp,5) end)
+	-- A Graveyard to look at: 3 cards of each opponent's Deck, 1 of them banished
+	ign(23,function(e,tp)
+		for _,t in ipairs({Duel.GetOpposingTeams(tp)}) do
+			local g=Duel.GetMatchingGroup(ANY,t,0x1,0,nil)
+			for i=1,3 do local tc=g:GetFirst() g:RemoveCard(tc) if i<3 then Duel.SendtoGrave(tc,0x40) else Duel.Remove(tc,0x5,0x40) end end
+		end
+	end)
+	-- "Special Summon 1 monster from either GY"
+	ign(24,function(e,tp) Duel.SpecialSummon(Duel.GetFirstTarget(),0,tp,tp,false,false,0x1) end,function(e,tp,eg,ep,ev,re,r,rp,chk)
+		local f=function(c) return c:IsType(1) and c:IsCanBeSpecialSummoned(e,0,tp,false,false) end
+		if chk==0 then return Duel.IsExistingTarget(f,tp,0x10,0x10,1,nil) end
+		Duel.SelectTarget(tp,f,tp,0x10,0x10,1,1,nil)
+	end)
+	ign(25,function(e,tp) Duel.Recover(tp,100*Duel.GetFieldGroupCount(tp,0,0x10)+Duel.GetFieldGroupCount(tp,0,0x20),0x40) end)
+	-- A card of a team that is out goes back to its owner's hand
+	ign(26,function(e,tp) Duel.SendtoHand(Duel.GetMatchingGroup(ANY,tp,0,0x10,nil),nil,0x40) end)
+	ign(27,function(e,tp) local tc=Duel.GetMatchingGroup(ANY,tp,0x1,0,nil):GetFirst() Duel.SendtoHand(tc,nil,0x40) end)
+	-- "Cards in the opponents' GYs cannot be banished"; and may B's monster zones be used?
+	ign(29,function(e,tp)
+		local e1=Effect.CreateEffect(e:GetHandler()) e1:SetType(0x2) e1:SetCode(22)
+		e1:SetProperty(0x800) e1:SetTargetRange(0,1) e1:SetReset(0x40000200) Duel.RegisterEffect(e1,tp)
+	end)
+	ign(28,function(e,tp)
+		local x=Effect.CreateEffect(c) x:SetType(0x2) x:SetCode(67) x:SetTargetRange(0,0x10) Duel.RegisterEffect(x,tp)
+		Duel.Recover(tp,1+Duel.GetMatchingGroupCount(Card.IsAbleToRemove,tp,0,0x10,nil)+10*Duel.GetLocationCount(9,0x4),0x40)
+	end)
+	ign(16,function(e,tp) count(tp,5) end)
 	ign(17,function(e,tp) count(tp,3) count(9,2) end)
 	ign(18,function(e,tp) count(tp,5) count(9,5) end)
 end
@@ -155,6 +182,8 @@ struct Game {
 	OCG_Duel duel = nullptr;
 	std::vector<std::string> log;   // everything that happened, teams as letters
 	std::string asked;              // teams asked to respond, in order
+	std::map<char, int> conditions; // what restricts each team, as shown to the players
+	int last_condition = 0;
 	std::vector<uint32_t> effects;  // usable effects at the main menu
 	std::vector<bool> attacks;      // attackers at the battle menu; can they attack directly
 	uint8_t at = 0, player = 0;     // the prompt we stopped at
@@ -243,6 +272,7 @@ struct Game {
 				case MSG_RECOVER: { const int t = *d++; note("recover %c %d", letter(t), static_cast<int>(u32())); break; }
 				case MSG_DRAW: { const int t = *d++; note("draw %c %d", letter(t), static_cast<int>(u32())); break; }
 				case MSG_TEAM_TOKEN: note(d[1] ? "token %c on" : "token %c off", letter(d[0]), 0); break;
+				case MSG_TEAM_LOCK: if(d[1] == 0xff) { conditions[letter(d[0])] += d[2] ? 1 : -1; if(d[2]) last_condition = d[3]; } break;
 				case MSG_TEAM_OUT: note("out %c %d", letter(d[0]), d[1]); break;
 				case MSG_TEAM_ATTACK: note("attack %c on %c", letter(d[0]), letter(d[1])); break;
 				case MSG_WIN: winner = d[0]; note("win %c", letter(d[0]), 0); return;
@@ -447,6 +477,79 @@ int main(int argc, char** argv) {
 		g.show("C cannot draw");
 		CHECK(g.count("out C 2") == 1, "C is out when it cannot draw");
 		CHECK(g.player == 8 && g.winner < 0, "A's turn follows (player %d, winner %d)", g.player, g.winner);
+	}
+	{
+		// B's Graveyard and banished cards stay when B goes out, and the others can use them
+		Game g({ { A, 3001 }, { B, 3003 }, { C, 1020 } });
+		g.use(23);
+		CHECK(g.cards(B, LOCATION_GRAVE) == 2 && g.cards(B, LOCATION_REMOVED) == 1, "B has 2 cards in the GY, 1 banished");
+		g.use(3);
+		CHECK(g.count("out B 1") == 1 && g.winner < 0, "B is out");
+		CHECK(g.cards(B, LOCATION_GRAVE) == 2 && g.cards(B, LOCATION_REMOVED) == 1, "they must stay: GY %d, banished %d", g.cards(B, LOCATION_GRAVE), g.cards(B, LOCATION_REMOVED));
+		CHECK(g.cards(B, LOCATION_HAND) + g.cards(B, LOCATION_DECK) + g.cards(B, LOCATION_MZONE) == 0, "everything else must leave");
+		g.use(25); g.show("100 for each card in the opponents' GYs");
+		CHECK(g.count("recover A 402") == 1, "B's and C's GY count (2 each), and both banished cards");
+		g.use(28); g.show("an effect on the opponents' GYs");
+		CHECK(g.count("recover A 1") == 1, "it must reach B's GY, and B's zones must be closed");
+		g.use(24); g.show("Monster Reborn");
+		CHECK(g.choices == 4, "the monsters of both GYs must be offered (%u)", g.choices);
+		CHECK(g.cards(A, LOCATION_MZONE) == 2, "A must have the monster");
+		while(g.cards(B, LOCATION_GRAVE) == 2 && std::count(g.effects.begin(), g.effects.end(), 24u) && g.cards(A, LOCATION_MZONE) < 5) g.use(24);
+		CHECK(g.cards(B, LOCATION_GRAVE) < 2, "one of B's monsters must be among them");
+		const int monsters = g.cards(A, LOCATION_MZONE);
+		g.end_turn();
+		CHECK(g.cards(A, LOCATION_MZONE) == monsters && g.player == 10, "it must stay on the field");
+	}
+	{
+		// What an effect returns to the hand of a team that is out leaves the duel; destroyed cards go to its GY
+		Game g({ { A, 3001 }, { B, 1010 }, { C, 1020 } });
+		g.use(23); g.use(3); g.use(24); g.use(26); g.show("the opponents' GYs return to the hand");
+		CHECK(g.cards(B, LOCATION_GRAVE) == 0 && g.cards(B, LOCATION_HAND) == 0, "B's cards must leave (GY %d, hand %d)", g.cards(B, LOCATION_GRAVE), g.cards(B, LOCATION_HAND));
+		CHECK(g.cards(B, LOCATION_REMOVED) == 1, "the banished card stays");
+		g.use(23); // only C's Deck is left to look at
+	}
+	{
+		// What the players can look up about each team
+		Game g({ { A, 3001 }, { B, 1010 }, { C, 1020 } });
+		CHECK(!g.conditions['A'] && !g.conditions['B'] && !g.conditions['C'], "no restrictions at the start");
+		g.use(29);
+		CHECK(!g.conditions['A'] && g.conditions['B'] == 1 && g.conditions['C'] == 1, "the opponents are restricted (%d %d %d)", g.conditions['A'], g.conditions['B'], g.conditions['C']);
+		CHECK(g.last_condition == 1, "it is about Special Summons (%d)", g.last_condition);
+		g.end_turn();
+		CHECK(!g.conditions['B'] && !g.conditions['C'], "gone after the End Phase");
+	}
+	{
+		// Only the GY of the team that is out holds monsters: Monster Reborn has to be usable all the same
+		Game g({ { A, 3001 }, { B, 1010, 0, LOCATION_GRAVE }, { C, 1020 } });
+		CHECK(std::count(g.effects.begin(), g.effects.end(), 24u) == 1, "usable while B is in");
+		g.use(3);
+		CHECK(std::count(g.effects.begin(), g.effects.end(), 24u) == 1, "usable when B is out");
+		g.use(24);
+		CHECK(g.cards(B, LOCATION_GRAVE) == 0 && g.cards(A, LOCATION_MZONE) == 2, "A gets B's monster");
+		g.use(11);
+		CHECK(g.cards(B, LOCATION_GRAVE) == 1, "destroyed, it goes back to B's GY (%d)", g.cards(B, LOCATION_GRAVE));
+	}
+	std::printf("== cards that name the players by number\n");
+	{
+		// Droll & Lock Bird: usable when an opposing team adds a card, not when the own team does
+		constexpr uint32_t DROLL = 94145021;
+		for(const int user : { A, B, C, D }) {
+			Game g({ { A, 3001 }, { user, DROLL, 0, LOCATION_HAND } }, 40, 4);
+			g.responses[user] = 1;
+			g.use(27);
+			const bool used = g.responses[user] == 0;
+			std::printf("  A adds a card from the Deck: Droll of %c %s\n", 'A' + user, used ? "is used" : "cannot be used");
+			CHECK(used == (user != A), "Droll of %c", 'A' + user);
+		}
+	}
+	{
+		// Every corrected card still has to load
+		for(const uint32_t code : { 94145021, 33327029, 93671934, 18654201, 48171151, 71645242, 75782277, 94585852, 32835363, 29307554, 3972721, 42589641,
+		                            43383478, 60621361, 62161698, 76636978, 17269895, 27308231, 53792930, 89405199, 57666212, 47355498, 28566710, 25964547, 48736598 })
+			for(const uint32_t effect : { 27u, 11u, 5u }) {
+				Game g({ { A, 3001 }, { A, 1000 }, { B, 1010 }, { C, code, 0, LOCATION_HAND }, { B, code } }, 40, 4);
+				g.use(effect);
+			}
 	}
 	std::printf("== cards against several opponents\n");
 	{

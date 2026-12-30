@@ -2,12 +2,14 @@
 // Usage: teamplay_host_test.exe <workspace root> <teams> <duelists> <first seed> <rooms>
 // Run it in an empty folder: the host writes its replays to ./replay
 #include "teamplay_bots.h"
+#include "teamplay_crash.h"
 
 args_t cli_args;
 namespace ygo { extern epro::thread::id main_thread_id; epro::thread::id main_thread_id; }
 
 int main(int argc, char** argv) {
 	if(argc < 6) { std::printf("see the top of teamplay_host_test.cpp\n"); return 2; }
+	AddVectoredExceptionHandler(1, OnCrash);
 	WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
 	evthread_use_windows_threads();
 	main_thread_id = Utils::GetCurrThreadId();
@@ -40,10 +42,12 @@ int main(int argc, char** argv) {
 		Room room(teams, size, seed);
 		room.quit_midway = seed % 2 != 0;
 		room.partner_off = size > 1;
+		room.out_and_gone = teams > 2 && argc > 6 && !std::strcmp(argv[6], "gone");
+		if(room.out_and_gone) room.quit_midway = false;
 		if(room.Open(port)) {
 			// Every third room somebody leaves in the middle; the others play a rematch
-			const bool leave = i % 3 == 2 && teams > 2;
-			if(room.Play(leave ? 1 + static_cast<int>(seed % (room.Seats() - 1)) : -1) && !leave) {
+			const bool leave = i % 3 == 2 && teams > 2 && !room.out_and_gone;
+			if(room.Play(leave ? 1 + static_cast<int>(seed % (room.Seats() - 1)) : -1) && !leave && !room.out_and_gone) {
 				if(room.Until([&] { for(int b = 0; b < room.Seats(); ++b) if(!room.bots[b].rematch) return false; return true; }, 8000, "the rematch question")) {
 					const uint8_t yes = 1;
 					for(int b = 0; b < room.Seats(); ++b) room.bots[b].Send(CTOS_REMATCH_RESPONSE, &yes, 1);
@@ -51,6 +55,7 @@ int main(int argc, char** argv) {
 				}
 			}
 		}
+		if(room.out_and_gone) std::printf("  undone after somebody left: %d\n", room.undone_after_leaving);
 		for(auto& b : room.bots) b.Close();
 		NetServer::StopServer();
 		for(int t = 0; t < 500 && NetServer::GetEventBase(); ++t) Sleep(10);

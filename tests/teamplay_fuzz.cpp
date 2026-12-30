@@ -236,10 +236,13 @@ int main(int argc, char** argv) {
 		int tries = 0, prompts = 0; bool over = false;
 		for(int guard = 0; guard < 60000 && !over; ++guard) {
 			++steps;
-			const int status = ga.step(ma);
+			int status = ga.step(ma);
 			if(trace) { std::printf("  s%d:", status); for(size_t p = 0; p + 4 < ma.size();) { uint32_t l; std::memcpy(&l, &ma[p], 4); std::printf(" %d", ma[p + 4]); if(ma[p + 4] != 90) for(uint32_t k = 1; k < l && k < 14; ++k) std::printf("%c%d", k == 1 ? '(' : ',', ma[p + 4 + k]); std::printf(")"); p += 4 + l; } std::printf("\n"); std::fflush(stdout); }
 			if(compare) {
 				const int sb = gb->step(mb);
+				// What the players can look up about a whole team (238 with 255): older versions do not send it
+				const auto drop = [&ma] { bool any = false; for(size_t p = 0; p + 4 < ma.size();) { uint32_t l; std::memcpy(&l, &ma[p], 4); if(ma[p + 4] == 238 && ma[p + 6] == 255) { ma.erase(ma.begin() + p, ma.begin() + p + 4 + l); any = true; } else p += 4 + l; } return any; };
+				while(drop() && ma.empty() && status != OCG_DUEL_STATUS_END) status = ga.step(ma);
 				if(sb != status || (ma != mb && messages(ma) != messages(mb))) {
 					size_t at = 0; while(at < ma.size() && at < mb.size() && ma[at] == mb[at]) ++at;
 					int msg = -1; for(size_t p = 0; p + 4 < ma.size() && p <= at;) { uint32_t l; std::memcpy(&l, &ma[p], 4); msg = ma[p + 4]; p += 4 + l; }

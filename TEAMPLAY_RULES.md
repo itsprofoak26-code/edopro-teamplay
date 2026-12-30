@@ -199,14 +199,22 @@ where the card is. On the field, GY or banished: team-wide (rule 2).
 ## Undo
 
 - During its own turn, while its action menu is open, the turn team can press **Undo**.
-- Both opponents are asked to **accept or reject**; the first answer decides.
-- Accepted: the duel goes back to just before the team's last action from the Main or Battle
+- It happens at once, without asking anybody. The host can tick **Undo: ask opponents** when making the
+  room; then the opponents are asked to **accept or reject**, and the first answer decides.
+- The duel goes back to just before the team's last action from the Main or Battle
   Phase action menu (the whole summon, activation or attack, with its chain and every prompt).
   Only actions from the current turn can be undone, one at a time.
 - Because the engine is deterministic, redoing the same action gives the same results (same
-  shuffles, coin flips and draws); the opponents decide whether that is acceptable.
+  shuffles, coin flips and draws).
 - How it works: the server rebuilds the duel from its seed, cards and every answer except the
   undone ones, then every client clears its field and catches up on the rewound duel.
+
+## What you can look up during a duel
+
+- **Point at a team's name** to see the total ATK of its monsters in Attack Position, and everything that
+  restricts the team or one of its duelists right now ("can only Special Summon DARK monsters", ...),
+  with the card it comes from.
+- **Chain off** lasts until your team's next turn begins; then it goes back to the normal setting.
 
 ## Compatibility and updates
 
@@ -267,19 +275,25 @@ team has passed in a row.
     another do not count together. The face-up monsters of every team are tributed, including yours and
     those of teams that did not summon 5. Every opposing team that lost monsters this way gets its own
     Token, with the combined original ATK and DEF of the monsters that team lost.
+- A card that follows up on what one team did stays with that team. *Droll & Lock Bird* can be used in
+  response to any opposing team adding a card, and stops only that team.
 - "Target 1 card" is one card in total.
 - "Your opponent's next turn" is the next turn of any opposing team.
 - Cards tributed for a cost all come from one team.
 
 **Leaving the duel**
-- A team is out at 0 LP, or when one of its duelists cannot draw. Its cards leave without
-  triggering anything. The last team left wins.
+- A team is out at 0 LP, or when one of its duelists cannot draw. The cards in its hands, Decks,
+  Extra Decks and on its field leave without triggering anything. The last team left wins.
+- **Its GY and banished cards stay.** The other teams can still use them: summon them, target them, count
+  them. The effects of those cards themselves do nothing while they lie there. Such a card that would go
+  back to a hand, Deck or Extra Deck of the team that is out leaves the duel.
 - Surrendering or running out of time takes your whole team out. If one duelist disconnects, the
   teammates play on; when all have left, the team is out.
 - A duelist who is out may leave, except the host: the duel runs in the host's game.
 - After a duel somebody left, the room closes instead of asking for a rematch.
 
-**Undo** needs a yes from every opposing team still in the duel.
+**Undo** works as with two teams. If the room asks opponents, it needs a yes from every opposing team still
+in the duel. It also works after a team has left.
 
 **Looking around the board.**
 - **Full field** shows every team, **My field** only yours (buttons left of the board).
