@@ -47,6 +47,7 @@ struct Bot {
 	bool open{ false }, catching{ false }, over{ false }, gone{ false }, rematch{ false }, ready{ false }, held{ false };
 	std::vector<uint8_t> in, prompt, out;
 	int tries{}, starts{}, resets{}, errors{};
+	int taken{};                   // prompts a teammate answered first
 	int order_heard{ -1 };         // turn order told by the host
 	int winner{ -1 };
 	std::map<int, int> seen;
@@ -207,7 +208,7 @@ struct Room {
 		case MSG_WIN: b.over = true; b.winner = m[1]; return;
 		case 239: if(m[2] && b.id == Seats()) ++tokens; return;
 		case 240: if(b.id == Seats()) { team_out[TeamIndex(m[1])] = true; if(!b.catching) ++outs; } return;
-		case MSG_TEAM_PROMPT_TAKEN: b.prompt.clear(); b.held = false; b.Send(CTOS_TEAM_SYNC); return;
+		case MSG_TEAM_PROMPT_TAKEN: ++b.taken; b.prompt.clear(); b.held = false; b.Send(CTOS_TEAM_SYNC); return;
 		case MSG_TEAM_UNDO:
 			if(m[1] == TEAM_UNDO_ASK) { const uint8_t yes = rng() % 100 < 85 ? 1 : 2; b.Send(CTOS_TEAM_UNDO, &yes, 1); }
 			else if(m[1] == TEAM_UNDO_REJECTED && b.id == Seats()) ++undos_rejected;

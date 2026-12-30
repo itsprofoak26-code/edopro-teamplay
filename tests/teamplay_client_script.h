@@ -29,11 +29,15 @@ static bool ClickZone(Bot& mate) {
 	static int pictures = 0;
 	OnMain([&] { if(!mainGame->Resize(304, 0, 1024, 640).isPointInside(p)) Fail("the zone to click is out of sight"); });
 	if(pictures++ < 2) Shot("07_zones" + std::to_string(pictures));
+	int taken; { std::lock_guard<std::mutex> g(room_lock); taken = mate.taken; }
 	ClickAt(p.X, p.Y);
 	const auto clicked_at = GetTickCount64();
-	while(GetTickCount64() - clicked_at < 5000) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(mate.prompt != m || !mate.held) { std::printf("  clicked zone %x-%d of side %d\n", pick[1], pick[2], pick[0]); return true; } }
+	while(GetTickCount64() - clicked_at < 5000) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(mate.prompt != m || !mate.held || mate.taken != taken) {
+		if(mate.held && mate.prompt == m) std::printf("  (the same question again: that card has already left the zone)\n"); std::printf("  clicked zone %x-%d of side %d\n", pick[1], pick[2], pick[0]); return true; } }
 	Fail("clicking zone " + std::to_string(pick[1]) + "-" + std::to_string(pick[2]) + " of side " + std::to_string(pick[0]) + " did nothing");
+	{ std::lock_guard<std::mutex> g(room_lock); std::printf("  teammate: %d answers of ours seen since the click, asked %d more times\n", mate.taken - taken, mate.tries); }
 	Shot("missing_zone");
+	ClientState();
 	return false;
 }
 
@@ -73,7 +77,9 @@ static void WatchReplay(bool old_kind, const EndState& expected) {
 	Wait(3000);
 	State(name);
 	Shot(old_kind ? "13_replay_old" : "13_replay");
-	if(Shown(mainGame->btnReplayPause) && !Shown(mainGame->wMessage)) {
+	// Not on the victory screen: Play would then also close the message at the end
+	bool won = false; OnMain([&] { won = mainGame->dInfo.curMsg == MSG_WIN; });
+	if(!won && Shown(mainGame->btnReplayPause) && !Shown(mainGame->wMessage)) {
 		Click(mainGame->btnReplayPause, "Pause");
 		Wait(1500);
 		if(Shown(mainGame->btnReplayUndo) && !Shown(mainGame->wMessage)) {
@@ -86,6 +92,7 @@ static void WatchReplay(bool old_kind, const EndState& expected) {
 	EndState e;
 	bool same = false;
 	const bool ended = WaitFor([] { return mainGame->wMessage->isTrulyVisible(); }, 45000, "the end of the replay");
+	if(!ended) ClientState();
 	e = Now(); same = ended && e.lp == expected.lp && e.monsters == expected.monsters && e.turn == expected.turn;
 	std::printf("  %s: turn %d of %d, LP %d %d %d, %s\n", name, e.turn, expected.turn, e.lp[0], e.lp[1], e.lp[2], same ? "reached the same end" : "ended DIFFERENTLY"); std::fflush(stdout);
 	if(!same) { Fail(std::string(name) + " does not end like the duel"); Shot("missing_replay_end"); }
@@ -193,7 +200,11 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	if(teams == 2) { // rock-paper-scissors and who goes first
 		for(int t = 0; t < 100; ++t) {
 			if(Shown(mainGame->wHand)) Click(mainGame->btnHand[r.rng() % 3], "a hand");
-			if(Shown(mainGame->wFTSelect)) Click(mainGame->btnFirst, "First");
+			{ // it may be closing already: no failure then
+				bool ready = false; irr::core::position2di p;
+				OnMain([&] { ready = mainGame->wFTSelect->isTrulyVisible() && mainGame->btnFirst->isTrulyVisible() && mainGame->btnFirst->isEnabled(); p = mainGame->btnFirst->getAbsolutePosition().getCenter(); });
+				if(ready) ClickAt(p.X, p.Y);
+			}
 			bool started = false; OnMain([&] { started = mainGame->dInfo.isStarted && mainGame->dField.deck[1].size() > 0; });
 			if(started) break;
 			Wait(100);

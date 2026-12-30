@@ -367,13 +367,13 @@ int main(int argc, char** argv) {
 		CHECK(g.attack_options.empty(), "A's token blocks a direct attack, so only B can be attacked");
 		CHECK(g.count("damage B 1000") == 1, "C's direct attack must hit B");
 		g.log.clear(); g.end_turn();
-		CHECK(g.count("token B on") == 1 && g.count("token A off") == 0, "B gets a token; A keeps its own");
+		CHECK(g.count("token B on") == 1 && g.count("token A off") == 0, "B gets a token; A keeps its own, as its turn has only started");
 		g.log.clear(); g.end_turn();
 		g.show("A's turn ends, B's starts");
-		CHECK(g.count("token A off") == 1, "A's token ends when the attacker's (B's) next turn starts");
-		CHECK(g.count("token B off") == 0, "B's token lasts until C's next turn");
+		CHECK(g.count("token A off") == 1, "A's token ends in A's own End Phase");
+		CHECK(g.count("token B off") == 0, "B's token lasts through A's turn");
 		g.log.clear(); g.end_turn();
-		CHECK(g.count("token B off") == 1, "B's token ends when C's next turn starts");
+		CHECK(g.count("token B off") == 1, "B's token ends in B's own End Phase");
 		g.battle(); g.attack(8);
 		CHECK(g.attack_options == std::vector<int>({ 8, 9 }) || g.attack_options == std::vector<int>({ 0, 1 }), "C must be asked whether to attack A or B (%d options)", static_cast<int>(g.attack_options.size()));
 		g.show("C chooses");
@@ -602,11 +602,24 @@ int main(int argc, char** argv) {
 		g.log.clear(); g.end_turn();
 		CHECK(g.count("token C on") == 1 && g.count("token A off") == 0, "C gets a token, A keeps its own");
 		g.log.clear(); g.end_turn();
-		CHECK(g.count("token A off") == 1 && g.count("token B off") == 0, "A's token ends when B's turn starts");
+		CHECK(g.count("token A off") == 1 && g.count("token B off") == 0, "A's token ends in A's End Phase");
 		g.log.clear(); g.end_turn();
-		CHECK(g.count("token B off") == 1 && g.count("token C off") == 0, "B's token ends when C's turn starts");
+		CHECK(g.count("token B off") == 1 && g.count("token C off") == 0, "B's token ends in B's End Phase");
 		g.log.clear(); g.end_turn();
-		CHECK(g.count("token C off") == 1, "C's token ends when D's turn starts");
+		CHECK(g.count("token C off") == 1, "C's token ends in C's End Phase");
+	}
+	{
+		// Attacked by the team just before it: the token must not outlast its own turn, although the attacker's
+		// next turn is two turns away
+		Game g({ { D, 1030 } }, 40, 4);
+		g.end_turn(); g.end_turn(); g.end_turn(); // D's turn
+		g.battle(); g.attack(A);
+		CHECK(g.count("damage A 1000") == 1, "D attacks A directly");
+		g.log.clear(); g.end_turn();
+		CHECK(g.count("token A on") == 1 && g.count("token A off") == 0, "A gets a token and has it during its turn");
+		g.log.clear(); g.end_turn();
+		g.show("A's turn is over");
+		CHECK(g.count("token A off") == 1, "A's token must end in A's End Phase, not on D's next turn");
 	}
 	{
 		Game g({ { A, 3001 }, { B, 1010 }, { C, 1020 }, { D, 1030 } }, 40, 4);

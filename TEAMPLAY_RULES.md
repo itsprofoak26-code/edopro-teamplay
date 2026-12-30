@@ -250,7 +250,7 @@ time, turn and Battle Token.
 - You can attack a team directly when it controls no monsters and has no Battle Token.
 - **Battle Token:** a team that was attacked (even if the attack was negated) gets one at the end of
   that turn. It stops every direct attack on that team, but not attacks on its monsters and not
-  effect damage. It is lost when the attacker's next turn starts.
+  effect damage. It is lost in that team's own next End Phase (also when their turn is skipped).
 
 **Responses.** Going backwards in turn order from whoever acted last. The chain resolves once every
 team has passed in a row.

@@ -337,6 +337,18 @@ static void State(const char* when) {
 }
 
 static void DrawingSpeed(int ms);
+// For a failed check: what the client is waiting for, and what is under the mouse
+static void ClientState() {
+	OnMain([] {
+		const auto p = mainGame->device->getCursorControl()->getPosition();
+		auto* top = mainGame->env->getRootGUIElement()->getElementFromPoint(p); auto* focus = mainGame->env->getFocus();
+		std::printf("  client: message %d, turn %d, queue %d, selectable %llx selected %llx, hovered %d:%x-%d, fading %d, hint %s \"%ls\", paused %d, focus type %d id %d, at %d,%d type %d id %d\n", mainGame->dInfo.curMsg, mainGame->dInfo.turn, (int)ClientQueue()->size(),
+			(unsigned long long)mainGame->dField.selectable_field, (unsigned long long)mainGame->dField.selected_field, mainGame->dField.hovered_controler, mainGame->dField.hovered_location, (int)mainGame->dField.hovered_sequence, (int)mainGame->fadingList.size(),
+			mainGame->stHintMsg->isVisible() ? "shown" : "hidden", mainGame->stHintMsg->getText(), mainGame->btnReplayStart->isTrulyVisible(), focus ? focus->getType() : -1, focus ? focus->getID() : -1, p.X, p.Y, top ? top->getType() : -1, top ? top->getID() : -1);
+		for(auto* e : mainGame->env->getRootGUIElement()->getChildren()) if(e->isTrulyVisible()) std::printf("    open: type %d id %d %d,%d %ls\n", e->getType(), e->getID(), e->getAbsolutePosition().UpperLeftCorner.X, e->getAbsolutePosition().UpperLeftCorner.Y, e->getText());
+	});
+	std::fflush(stdout);
+}
 #include "teamplay_client_script.h"
 
 static void PrintStack(CONTEXT c, HANDLE thread) {
