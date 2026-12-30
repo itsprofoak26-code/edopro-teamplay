@@ -99,6 +99,8 @@ jobs:
       - name: Test the engine
         run: |
           git clone -q --depth 1 -b $SOURCE_REF https://github.com/${{ github.repository_owner }}/ygopro-core ocgcore
+          # The 3-way and 4-way test plays real cards
+          git clone -q --depth 1 https://github.com/ProjectIgnis/CardScripts CardScripts
           for arch in arm64 x86_64; do
             for t in core choice linger lock practice multiway; do
               clang++ -arch $arch -std=c++17 -w -I tests/compat -I ocgcore tests/teamplay_${t}_test.cpp -o ${t}_$arch
