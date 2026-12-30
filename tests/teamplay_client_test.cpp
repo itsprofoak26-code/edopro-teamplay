@@ -25,6 +25,7 @@ namespace ygo { extern epro::thread::id main_thread_id; epro::thread::id main_th
 #include <ISceneManager.h>
 #include <ISceneCollisionManager.h>
 #include "client_card.h"
+#include "client_updater.h"
 #include "client_field.h"
 #include "duelclient.h"
 #include "materials.h"
@@ -478,6 +479,9 @@ int main(int argc, char** argv) {
 	args_t args;
 	args[LAUNCH_PARAM::WORK_DIR].enabled = true; args[LAUNCH_PARAM::WORK_DIR].argument = here;
 	args[LAUNCH_PARAM::MUTE].enabled = true;
+	// The update test: a check file served by tests/runners/update.ps1
+	static wchar_t update[200];
+	if(GetEnvironmentVariableW(L"TEAMPLAY_TEST_UPDATE", update, 200)) { args[LAUNCH_PARAM::OVERRIDE_UPDATE_URL].enabled = true; args[LAUNCH_PARAM::OVERRIDE_UPDATE_URL].argument = update; }
 	cli_args = args;
 	return edopro_main(args);
 }

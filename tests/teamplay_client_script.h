@@ -105,11 +105,26 @@ static void WatchReplay(bool old_kind, const EndState& expected) {
 	Wait(800);
 }
 
+// An update whose files are taken away or cannot start: the old version stays, and the player is told
+static void BlockedUpdate() {
+	if(!WaitFor([] { return mainGame->wQuery->isTrulyVisible(); }, 15000, "the update question")) return;
+	Wait(500);
+	if(!Click(mainGame->btnYes, "Yes")) return;
+	if(!WaitFor([] { return gClientUpdater->UpdateBlocked() && mainGame->wMessage->isTrulyVisible(); }, 30000, "the message about the blocked update")) return;
+	Wait(500); Shot("20_update_blocked");
+	if(Shown(mainGame->updateWindow)) Fail("the progress window is still there");
+	if(!Click(mainGame->btnMsgOK, "OK")) return;
+	Wait(500);
+	if(!Shown(mainGame->wMainMenu)) Fail("no main menu after the message");
+	Shot("21_update_menu");
+}
+
 static void Script(int teams, int size, uint32_t seed, int prompts, const std::string& mode) {
 	const uint16_t port = static_cast<uint16_t>(21000 + seed % 10000);
 	static constexpr ClientVersion version{ EXPAND_VERSION(CLIENT_VERSION) };
 	const bool watching = mode == "observe", clicking = mode == "click";
 	Wait(500);
+	if(mode == "update") return BlockedUpdate();
 	if(mode == "replay") { WatchReplay(false, {}); WatchReplay(true, {}); return; } // the first one in the replay folder
 	if(!Click(mainGame->btnLanMode, "LAN mode")) return;
 	Wait(400);

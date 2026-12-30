@@ -212,6 +212,20 @@ pre{{background:#f1f5f9;padding:.8rem;border-radius:6px;overflow-x:auto}}</style
 <p><a class="button" href="{install_url}">Download v{display_version(version)} for Windows</a></p>
 <p>Unzip it anywhere and run <code>ygoprodll.exe</code>. The game keeps itself up to date: card updates
 come from Project Ignis, and Team Play updates are offered from the main menu.</p>
+<h3 id="missing">The game is missing or won't start</h3>
+<p>If <code>ygoprodll.exe</code> is not in the folder, or the game stopped working after an update, your antivirus has
+probably removed or blocked it. The game is new and has no digital signature, which some antivirus programs distrust.</p>
+<ol>
+<li>Check that you downloaded the Windows file with the button above, not the Mac file or GitHub's "Source code".
+Windows may show <code>ygoprodll.exe</code> as just <code>ygoprodll</code>, type "Application".</li>
+<li>Open <b>Windows Security</b>, <b>Virus &amp; threat protection</b>, <b>Protection history</b>. With another antivirus,
+open its quarantine list.</li>
+<li>If <code>ygoprodll.exe</code> or <code>ocgcore.dll</code> is listed, send a screenshot to the person who gave you
+this link, so the false alarm can be reported.</li>
+<li>If you downloaded the game from this page and trust it, restore or allow that one file. If it is still missing,
+unzip the download again.</li>
+</ol>
+<p>Leave your antivirus on: there is no need to switch it off for this game.</p>
 {mac}<p>Rules: <a href="https://github.com/{OWNER}/edopro-teamplay/blob/main/TEAMPLAY_RULES.md">TEAMPLAY_RULES.md</a>.
 Source: <a href="https://github.com/{OWNER}/edopro/tree/teamplay">EDOPro fork</a>,
 <a href="https://github.com/{OWNER}/ygopro-core/tree/teamplay">engine fork</a> (GNU AGPL v3).</p>
