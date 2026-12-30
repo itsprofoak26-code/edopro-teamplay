@@ -3,12 +3,13 @@
 # Steps:
 #   1. bumps and pushes TEAMPLAY_VERSION (unless -Rebuild: republish the current number, e.g. the first release)
 #   2. builds the client with that version and its update URL baked in (Release; -DebugBuild to use Debug)
-#      Meanwhile GitHub builds the Mac version from the pushed branches (-SkipMac: Windows only)
+#      Meanwhile GitHub builds the Mac version from the pushed branches (-SkipMac: Windows only;
+#      -MacRun <id>, with -Rebuild: use that run of the Mac build instead of starting one)
 #   3. packages update-v<N>.zip and EDOPro-TeamPlay-v<N>.zip (tools/package.py)
 #   4. uploads both as GitHub release v<N> of itsprofoak26-code/teamplay-updates
 #   5. pushes the updated check files to that repo's GitHub Pages site, so older clients
 #      offer the update next time they start
-param([string]$Notes = "", [switch]$Rebuild, [switch]$DebugBuild, [switch]$SkipMac)
+param([string]$Notes = "", [switch]$Rebuild, [switch]$DebugBuild, [switch]$SkipMac, [string]$MacRun = "")
 $ErrorActionPreference = 'Stop'
 $root  = $PSScriptRoot
 $gh    = 'C:\Program Files\GitHub CLI\gh.exe'
@@ -38,8 +39,8 @@ $display = "$version"   # public version name: the plain build number (v1, v2, .
 Write-Host "== Publishing Team Play v$display"
 
 $me = 'itsprofoak26-code/edopro-teamplay'
-$macRun = $null
-if (-not $SkipMac) {
+if ($MacRun -and -not $Rebuild) { throw '-MacRun needs -Rebuild' }
+if (-not $SkipMac -and -not $MacRun) {
     # The Mac version is built on GitHub, from what is pushed there
     if ((git -C $root branch --show-current) -ne 'main') { throw 'publish from the main branch' }
     foreach ($fork in 'edopro', 'ocgcore') {
@@ -75,7 +76,20 @@ Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
 $mac = @()
 if ($macRun) {
     Write-Host "== Waiting for the Mac build"
-    Invoke-Native $gh @('run', 'watch', "$macRun", '-R', $me, '--exit-status', '--interval', '15')
+    # GitHub gives up after 15 minutes without a free Mac: then ask again, for that job only
+    for ($try = 1; ; $try++) {
+        Invoke-Native $gh @('run', 'watch', "$macRun", '-R', $me, '--interval', '30') -AllowFail
+        $run = & $gh api "repos/$me/actions/runs/$macRun" | ConvertFrom-Json
+        if ($run.status -ne 'completed') { Start-Sleep 15; continue } # the watch itself was cut off
+        if ($run.conclusion -eq 'success') { break }
+        $bad = @((& $gh api "repos/$me/actions/runs/$macRun/jobs" | ConvertFrom-Json).jobs | Where-Object { $_.conclusion -ne 'success' })
+        $noMac = @($bad | Where-Object { $_.runner_name -or @($_.steps).Count }).Count -eq 0 -and $bad.Count
+        if (-not $noMac) { throw 'the Mac build or its tests failed' }
+        if ($try -ge 8) { throw 'GitHub had no free Mac' }
+        Write-Host "== No free Mac at GitHub, asking again"
+        Invoke-Native $gh @('run', 'rerun', "$macRun", '-R', $me, '--failed')
+        Start-Sleep 20
+    }
     Invoke-Native $gh @('run', 'download', "$macRun", '-R', $me, '-n', 'mac', '-D', "$out\mac")
     $mac = @('--mac', "$out\mac\mac.tar.gz")
 }
