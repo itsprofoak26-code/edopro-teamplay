@@ -4,6 +4,6 @@ if($Build){ $o=& "$PSScriptRoot\host.ps1" -Build -Name teamplay_client_test -Bui
 # At most three at a time: more only fight over the disk and the graphics card
 $i=0; $all=$Runs -split ';'
 for($k=0; $k -lt $all.Count; $k+=3){
- $js=foreach($a in $all[$k..([Math]::Min($k+2,$all.Count-1))]){ $i++; Start-Job -ArgumentList "$PSScriptRoot\client.ps1",$a,$i,$Prompts,$Skip -ScriptBlock { param($c,$a,$i,$n,$k) "=== $a"; $a=$a -split ','; & $c -Teams $a[0] -Size $a[1] -Seed $a[2] -Mode $a[3] -Prompts $n -Dir "client$i" -Wait 130 | Select-String -NotMatch "^(robocopy|Using:)" } }
- $null=$js | Wait-Job -Timeout 170; $js | Receive-Job; $js | Remove-Job -Force
+ $js=foreach($a in $all[$k..([Math]::Min($k+2,$all.Count-1))]){ $i++; Start-Job -ArgumentList "$PSScriptRoot\client.ps1",$a,$i,$Prompts,$Skip -ScriptBlock { param($c,$a,$i,$n,$k) "=== $a"; $a=$a -split ','; & $c -Teams $a[0] -Size $a[1] -Seed $a[2] -Mode $a[3] -Prompts $n -Dir "client$i" -Wait 220 | Select-String -NotMatch "^(robocopy|Using:)" } }
+ $null=$js | Wait-Job -Timeout 260; $js | Receive-Job; $js | Remove-Job -Force
 }

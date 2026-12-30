@@ -159,19 +159,27 @@ static bool Shown(irr::gui::IGUIElement* e);
 static bool Click(irr::gui::IGUIElement* e, const char* what);
 // Until the client has shown everything it was sent
 static void Idle() {
-	int quiet = 0; size_t left = 0;
+	int quiet = 0; size_t left = 0, before = 0;
+	auto moved = GetTickCount64(); // when the number of messages last changed
 	if(room && room->bots.back().over) { Wait(3000); return; } // it waits for the replay to be saved
-	for(int t = 0; t < 3000 && quiet < 40; ++t) {
+	for(int t = 0; quiet < 40 && GetTickCount64() - moved < 20000; ++t) {
 		if(room && room->bots.back().over) { Wait(3000); return; }
 		Sleep(10); OnMain([&] { left = ClientQueue()->size(); });
 		if(ClientBusy()->try_lock()) ClientBusy()->unlock(); else ++left; // still showing one
-		 quiet = left ? 0 : quiet + 1;
+		if(left != before || !left) { before = left; moved = GetTickCount64(); }
+		quiet = left ? 0 : quiet + 1;
 		// Windows that only want an OK
 		if(left && t % 60 == 59) {
 			if(Shown(mainGame->wCardDisplay)) Click(mainGame->btnDisplayOK, "OK");
 			else if(Shown(mainGame->wMessage)) Click(mainGame->btnMsgOK, "OK");
+			else if(mainGame->dInfo.curMsg == MSG_CONFIRM_CARDS && Shown(mainGame->wCardSelect) && Shown(mainGame->btnSelectOK)) Click(mainGame->btnSelectOK, "OK"); // several cards from a Deck
 		}
 	}
+	if(quiet < 40) OnMain([] {
+		auto* e = mainGame->btnDisplayOK; const auto p = e->getAbsolutePosition().getCenter(); auto* top = mainGame->env->getRootGUIElement()->getElementFromPoint(p); auto* focus = mainGame->env->getFocus();
+		std::printf("  message %d, cards shown %d (enabled %d, button %d), message window %d, fading %d, on top type %d id %d%s, focus type %d id %d\n", mainGame->dInfo.curMsg, mainGame->wCardDisplay->isTrulyVisible(), mainGame->wCardDisplay->isEnabled(), e->isTrulyVisible() && e->isEnabled(),
+			mainGame->wMessage->isTrulyVisible(), (int)mainGame->fadingList.size(), top ? top->getType() : -1, top ? top->getID() : -1, top == e ? " (OK)" : "", focus ? focus->getType() : -1, focus ? focus->getID() : -1);
+	});
 	if(quiet < 40) Fail("the client is stuck with " + std::to_string(left) + " messages to show");
 }
 static irr::core::position2di OnScreen(const irr::video::S3DVertex* quad) {
@@ -328,6 +336,7 @@ static void State(const char* when) {
 	});
 }
 
+static void DrawingSpeed(int ms);
 #include "teamplay_client_script.h"
 
 static void PrintStack(CONTEXT c, HANDLE thread) {
@@ -354,6 +363,67 @@ static LONG WINAPI OnCrash(EXCEPTION_POINTERS* info) {
 	std::printf("CRASH %08lx\n", code);
 	PrintStack(*info->ContextRecord, GetCurrentThread());
 	_exit(3);
+}
+
+// What the game's main thread is busy with: how often each function was found on its stack
+static void Profile(int samples) {
+	DWORD id = 0; OnMain([&] { id = GetCurrentThreadId(); });
+	const auto h = OpenThread(THREAD_ALL_ACCESS, FALSE, id);
+	if(!h) return;
+	const auto process = GetCurrentProcess();
+	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+	static const bool ready = SymInitialize(process, nullptr, TRUE); (void)ready;
+	std::vector<std::vector<DWORD64>> stacks(samples);
+	for(auto& stack : stacks) {
+		stack.reserve(64);
+		CONTEXT c{}; c.ContextFlags = CONTEXT_FULL;
+		// Frame pointers only, read without any lock: the thread may hold the heap's
+		SuspendThread(h);
+		if(GetThreadContext(h, &c)) {
+			stack.push_back(c.Eip);
+			DWORD bp = c.Ebp;
+			for(int i = 0; i < 60 && bp; ++i) {
+				DWORD at[2]; SIZE_T got = 0;
+				if(!ReadProcessMemory(process, reinterpret_cast<void*>(bp), at, sizeof(at), &got) || got != sizeof(at)) break;
+				stack.push_back(at[1]);
+				if(at[0] <= bp) break;
+				bp = at[0];
+			}
+		}
+		ResumeThread(h);
+		Sleep(3);
+	}
+	CloseHandle(h);
+	std::map<std::string, int> found;
+	for(auto& stack : stacks) {
+		std::set<std::string> names;
+		for(const auto address : stack) {
+			alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256]{};
+			auto* s = reinterpret_cast<SYMBOL_INFO*>(buf); s->SizeOfStruct = sizeof(SYMBOL_INFO); s->MaxNameLen = 255;
+			DWORD64 off = 0; DWORD col = 0; IMAGEHLP_LINE64 line{ sizeof(line) };
+			if(!SymFromAddr(process, address, &off, s)) continue;
+			std::string name = s->Name;
+			if(SymGetLineFromAddr64(process, static_cast<DWORD>(address), &col, &line)) name += ":" + std::to_string(line.LineNumber);
+			names.insert(name);
+		}
+		for(auto& name : names) ++found[name];
+	}
+	std::vector<std::pair<int, std::string>> top;
+	for(auto& [name, n] : found) top.push_back({ n, name });
+	std::sort(top.rbegin(), top.rend());
+	for(size_t i = 0; i < top.size() && i < 45; ++i) std::printf("    %3d%% %s\n", top[i].first * 100 / samples, top[i].second.c_str());
+	std::fflush(stdout);
+}
+// How fast could it draw this board, without waiting between frames?
+static void DrawingSpeed(int ms) {
+	const int cap = gGameConfig->maxFPS;
+	OnMain([] { gGameConfig->maxFPS = -1; }); Sleep(100);
+	const auto start = GetTickCount64(); const long before = frames;
+	Sleep(ms);
+	const long drawn = std::max(1L, frames - before); const double took = static_cast<double>(GetTickCount64() - start);
+	std::printf("  drawing speed: %.0f frames a second, %.2f ms each\n", drawn * 1000 / took, took / drawn);
+	if(took / drawn > 10) { Fail("drawing is slow"); Profile(300); }
+	OnMain([cap] { gGameConfig->maxFPS = cap; });
 }
 
 // Where every thread is, once the game stops answering

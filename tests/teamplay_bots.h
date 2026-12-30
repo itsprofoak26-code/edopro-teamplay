@@ -47,6 +47,7 @@ struct Bot {
 	bool open{ false }, catching{ false }, over{ false }, gone{ false }, rematch{ false }, ready{ false }, held{ false };
 	std::vector<uint8_t> in, prompt, out;
 	int tries{}, starts{}, resets{}, errors{};
+	int order_heard{ -1 };         // turn order told by the host
 	int winner{ -1 };
 	std::map<int, int> seen;
 	int toggling{ 0 };             // switched it ON and OFF again: prompts around that time do not count (the switch may only arrive with the next prompt)
@@ -88,7 +89,7 @@ struct Room {
 	bool partner_off{ false }; // the last duelist of each team plays with Partner: OFF
 	int own_chains{}, foreign_chains{}, waits{}, takeovers{}, toggles{};
 	bool quit_midway{ false }; // one team gives up while it is choosing cards; the host has to finish that for it
-	int dice_winner{ -1 }, rolls{}, first_pick{ -1 };
+	int dice_winner{ -1 }, rolls{}, order_pick{ -1 }; // turn order (PackTeamOrder)
 	bool client_picks{ false }; // the real client answers for the first team when it wins the roll
 	std::vector<uint8_t> dice_seen;
 	int limit;
@@ -179,8 +180,12 @@ struct Room {
 			++b.starts;
 			const uint8_t who = m[1];
 			b.team = who & 0xf;
-			if(teams > 2 && b.id == 1 && first_pick >= 0 && b.team != (b.type / size + teams - first_pick) % teams)
-				Fail("team " + std::to_string(first_pick + 1) + " was picked to go first, but team " + std::to_string(b.type / size + 1) + " is number " + std::to_string(b.team + 1) + " in the turn order");
+			if(teams > 2 && b.id < Seats() && order_pick >= 0) {
+				uint8_t order[4]{}; UnpackTeamOrder(static_cast<uint8_t>(order_pick), order, teams);
+				if(b.team >= teams || order[b.team] != b.type / size)
+					Fail("team " + std::to_string(b.type / size + 1) + " is number " + std::to_string(b.team + 1) + " in the turn order, which was not picked");
+				if(b.order_heard != order_pick) Fail("a player was not told the turn order before the duel");
+			}
 			if(b.id == Seats()) b.team = -1;
 			else if(teams > 2 && !(who & 0x20) ) Fail("start message without the three-team mark: " + std::to_string(who));
 			return;
@@ -234,7 +239,7 @@ struct Room {
 	void Dice(Bot& b, const uint8_t* d, size_t len) {
 		const std::vector<uint8_t> packet(d, d + len);
 		if(++b.rolls > rolls) { // the first one to hear of this roll
-			rolls = b.rolls; dice_seen = packet; first_pick = -1;
+			rolls = b.rolls; dice_seen = packet; order_pick = -1;
 			const int rounds = d[1];
 			if(d[0] != teams || rounds < 1 || len != 3u + rounds * teams) { Fail("malformed dice message"); return; }
 			std::vector<bool> in(teams, true);
@@ -260,16 +265,19 @@ struct Room {
 		case STOC_REMATCH: b.rematch = true; break;
 		case STOC_SELECT_HAND: { CTOS_HandResult r{ static_cast<uint8_t>(1 + rng() % 3) }; b.Send(CTOS_HAND_RESULT, &r, sizeof(r)); break; }
 		case STOC_TEAM_DICE: Dice(b, d, len - 1); break;
+		case STOC_TP_RESULT: b.order_heard = d[0]; break;
 		case STOC_SELECT_TP: {
 			if(teams > 2) {
 				const int lobby_team = b.type / size;
 				if(lobby_team != dice_winner) Fail("team " + std::to_string(lobby_team + 1) + " may pick, but team " + std::to_string(dice_winner + 1) + " won the roll");
 				if(client_picks && !dice_winner) break;
-				const uint8_t bad = static_cast<uint8_t>(teams); // no such team: must be ignored
+				const uint8_t bad = 0; // the same team in every place: must be ignored
 				b.Send(CTOS_TP_RESULT, &bad, 1);
-				CTOS_TPResult r{ static_cast<uint8_t>(rng() % teams) };
-				if(first_pick < 0) first_pick = r.res;
-				else r.res = static_cast<uint8_t>(first_pick); // teammates agree, so that it does not matter who is first
+				uint8_t order[4]{ 0, 1, 2, 3 };
+				std::shuffle(order, order + teams, rng);
+				CTOS_TPResult r{ PackTeamOrder(order, teams) };
+				if(order_pick < 0) { order_pick = r.res; std::printf("  order:"); for(int i = 0; i < teams; ++i) std::printf(" %d", order[i] + 1); std::printf("\n"); }
+				else r.res = static_cast<uint8_t>(order_pick); // teammates agree, so that it does not matter who is first
 				b.Send(CTOS_TP_RESULT, &r, sizeof(r)); break;
 			}
 			CTOS_TPResult r{ static_cast<uint8_t>(rng() % 2) }; b.Send(CTOS_TP_RESULT, &r, sizeof(r)); break; }

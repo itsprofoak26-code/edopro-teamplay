@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
 				if(sb != status || (ma != mb && messages(ma) != messages(mb))) {
 					size_t at = 0; while(at < ma.size() && at < mb.size() && ma[at] == mb[at]) ++at;
 					int msg = -1; for(size_t p = 0; p + 4 < ma.size() && p <= at;) { uint32_t l; std::memcpy(&l, &ma[p], 4); msg = ma[p + 4]; p += 4 + l; }
-					std::printf("DIFFERENT seed %u after %d prompts: message %d, byte %zu of %zu/%zu\n", seed, prompts, msg, at, ma.size(), mb.size());
+					std::printf("DIFFERENT seed %u after %d prompts: message %d, byte %zu of %zu/%zu\n", seed, prompts, msg, at, ma.size(), mb.size()); for(auto* side : { &ma, &mb }) { std::printf(side == &ma ? "  new:" : "  old:"); for(size_t p = 0; p + 4 < side->size();) { uint32_t l; std::memcpy(&l, &(*side)[p], 4); std::printf(" %d(", (*side)[p + 4]); for(uint32_t k = 1; k < l && k < 14; ++k) std::printf(k == 1 ? "%d" : ",%d", (*side)[p + 4 + k]); std::printf(")"); p += 4 + l; } std::printf("\n"); }
 					++different; break;
 				}
 			}

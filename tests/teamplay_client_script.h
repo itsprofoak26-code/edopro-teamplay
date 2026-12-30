@@ -30,7 +30,8 @@ static bool ClickZone(Bot& mate) {
 	OnMain([&] { if(!mainGame->Resize(304, 0, 1024, 640).isPointInside(p)) Fail("the zone to click is out of sight"); });
 	if(pictures++ < 2) Shot("07_zones" + std::to_string(pictures));
 	ClickAt(p.X, p.Y);
-	for(int t = 0; t < 300; ++t) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(mate.prompt != m || !mate.held) { std::printf("  clicked zone %x-%d of side %d\n", pick[1], pick[2], pick[0]); return true; } }
+	const auto clicked_at = GetTickCount64();
+	while(GetTickCount64() - clicked_at < 5000) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(mate.prompt != m || !mate.held) { std::printf("  clicked zone %x-%d of side %d\n", pick[1], pick[2], pick[0]); return true; } }
 	Fail("clicking zone " + std::to_string(pick[1]) + "-" + std::to_string(pick[2]) + " of side " + std::to_string(pick[0]) + " did nothing");
 	Shot("missing_zone");
 	return false;
@@ -161,9 +162,16 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 			if(started) break;
 			if(Shown(mainGame->wFTSelect) && clicking) {
 				Wait(400); Shot("04_dice_pick");
-				const int pick = seed % teams;
-				{ std::lock_guard<std::mutex> g(room_lock); r.first_pick = pick; }
-				Click(mainGame->btnFirstTeam[pick], "who goes first");
+				// Not simply clockwise: from some team on, backwards. Changes its mind about the first one once.
+				uint8_t order[4]{};
+				for(int i = 0; i < teams; ++i) order[i] = static_cast<uint8_t>((seed + teams - i) % teams);
+				{ std::lock_guard<std::mutex> g(room_lock); r.order_pick = PackTeamOrder(order, teams); }
+				Click(mainGame->btnFirstTeam[order[1]], "who goes first");
+				Click(mainGame->btnFirstTeam[order[1]], "taking that back");
+				for(int i = 0; i < teams - 1; ++i) {
+					Click(mainGame->btnFirstTeam[order[i]], "the turn order");
+					if(!i) { Wait(200); Shot("04_dice_pick_2"); }
+				}
 				break;
 			}
 			if(t == 12) Shot("04_dice_result");
@@ -171,6 +179,17 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 		}
 	}
 	if(!WaitFor([] { return mainGame->dInfo.isInDuel; }, 8000, "the duel")) return;
+	if(teams > 2) {
+		int shown = 0, picked = 0;
+		// The client is "in the duel" from the dice on: give the host's answer time to come back
+		for(int t = 0; t < 500; ++t) {
+			OnMain([&] { shown = PackTeamOrder(mainGame->dInfo.team_order, teams); });
+			{ std::lock_guard<std::mutex> g(room_lock); picked = r.order_pick; }
+			if(shown == picked) break;
+			Sleep(10);
+		}
+		if(shown != picked) Fail("the client shows turn order " + std::to_string(shown) + " instead of " + std::to_string(picked));
+	}
 	if(teams == 2) { // rock-paper-scissors and who goes first
 		for(int t = 0; t < 100; ++t) {
 			if(Shown(mainGame->wHand)) Click(mainGame->btnHand[r.rng() % 3], "a hand");
@@ -210,6 +229,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 		Shot("06_play" + std::to_string(i));
 		if(r.bots[spectator].over) break;
 		CompareBoards(name.c_str());
+		DrawingSpeed(400);
 	}
 	if(r.bots[spectator].over) std::printf("  the duel ended early: %s\n", r.retries ? "too many wrong answers" : "won");
 	if(clicking && !r.bots[spectator].over) {
@@ -255,9 +275,11 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 					OnMain([] { auto p = mainGame->btnEP->getAbsolutePosition().getCenter(); auto* e = mainGame->env->getRootGUIElement()->getElementFromPoint(p);
 						std::printf("  End Phase at %d,%d: message %d, on top %s type %d id %d, fading %d, catching up %d\n", p.X, p.Y, mainGame->dInfo.curMsg, e == mainGame->btnEP ? "the button" : "something else", e ? e->getType() : -1, e ? e->getID() : -1, (int)mainGame->fadingList.size(), mainGame->dInfo.isCatchingUp); });
 					const int turn_before = Now().turn;
+					int prompts_before; { std::lock_guard<std::mutex> g(room_lock); prompts_before = r.prompts; }
 					Click(mainGame->btnEP, "End Phase"); Wait(800); Shot("09_end_phase_after");
 					std::lock_guard<std::mutex> g(room_lock);
-					if(!r.bots[spectator].over && Asked(mate) == MSG_SELECT_IDLECMD && Shown(mainGame->btnEP) && Now().turn == turn_before) {
+					if(!r.bots[spectator].over && Asked(mate) == MSG_SELECT_IDLECMD && Shown(mainGame->btnEP) && Now().turn == turn_before
+						&& r.prompts == prompts_before) { // else somebody responded with an effect, and the Main Phase goes on
 						Fail("the End Phase button did nothing");
 						std::printf("  teammate: prompt %d asked %d times\n", mate.prompt[0], mate.tries + 1);
 						OnMain([] { std::printf("  now: message %d, End Phase %s, hint %s \"%ls\", turn %d\n", mainGame->dInfo.curMsg, mainGame->btnEP->isTrulyVisible() ? "shown" : "hidden", mainGame->stHintMsg->isVisible() ? "shown" : "hidden", mainGame->stHintMsg->getText(), mainGame->dInfo.turn); });

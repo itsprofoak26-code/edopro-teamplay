@@ -74,10 +74,10 @@ The effect has **team-wide access**.
 - **Seeing, counting and selecting** cover all teammates' hands, Decks and Extra Decks
   together. E.g. "+100 ATK for each card in your hand" counts both hands, and
   "discard 1 card" can discard from either hand.
-- When the effect **draws, mills, excavates or uses the top of a Deck**, or **puts cards into a
-  hand or Deck** from the GY or banished, **choose a duelist** to apply it to.
-  E.g. "draw 1", "send the top 3 cards of your Deck to the GY", "excavate the top 3 cards",
-  "add 1 card from your GY to your hand", "shuffle into your Deck".
+- When the effect **draws, mills, excavates or uses the top of a Deck**, **choose a duelist** to
+  apply it to. E.g. "draw 1", "send the top 3 cards of your Deck to the GY", "excavate the top 3 cards".
+- Cards that **go back** to a hand, Deck or Extra Deck need no choice: each goes to its owner (see
+  "Returning to the owner").
 - **Once a duelist is chosen for a team, the whole effect applies to that duelist only** for
   that team: their hand, Deck and Extra Deck. E.g. Graceful Charity: the chosen duelist draws 3
   and discards 2 from their own hand. Card Destruction: one chosen duelist on each team discards
@@ -153,6 +153,13 @@ clicking duelist with `OCG_DuelSetTeamActor`, clients get `MSG_TEAM_LOCK`. Test:
 "Return to its owner's hand/Deck/Extra Deck" sends the card back to the duelist whose Deck it
 started in. No duelist is chosen.
 
+The same goes for every card of your team that enters a hand, Deck or Extra Deck from the field, GY or
+banished ("add 1 card from your GY to your hand", "shuffle into your Deck"), even when a duelist is chosen
+for another part of the effect: with "shuffle 5 cards into the Deck, then draw 2" each card goes to its
+owner's Deck, and the chosen duelist draws. If returned cards are placed "in any order" and belong to
+several Decks, each Deck is put in order separately. Only a card taken from another team, which has no
+owner on yours, asks which duelist gets it.
+
 ### Continuous effects
 Effects that are never activated (e.g. a field card whose ATK = cards in your hand) follow
 where the card is. On the field, GY or banished: team-wide (rule 2).
@@ -224,8 +231,9 @@ Three or four teams of 1 to 3 duelists on one field. Everything else in this doc
 WindBots.
 
 **Who goes first.** Every team rolls a die. If teams tie for the highest roll, only those teams roll
-again, until one is highest. That team picks who goes first (any of its duelists may answer, the first
-answer counts). Turns then go clockwise. A rematch rolls again.
+again, until one is highest. That team picks the whole turn order: who goes first, second and so on (any
+of its duelists may answer, the first complete answer counts). The teams then sit clockwise around the
+board in that order. A rematch rolls again.
 
 **Board, 3 teams.** A triangle: your team at the bottom, the next team at the upper left, the one after it at
 the upper right. Each team has 5 Monster Zones, 5 Spell & Trap Zones and a Field Zone. Each of the 3

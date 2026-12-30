@@ -73,6 +73,26 @@ function c3001.initial_effect(c)
 		end)
 		e:SetOperation(function() end) c:RegisterEffect(e)
 	end
+	-- Cards sent from both duelists' Decks to the GY come back: to the hand; to the Deck and draw 1; to the Deck in any order
+	local function back(d,n,op,info)
+		local e=Effect.CreateEffect(c)
+		e:SetDescription(d) e:SetType(0x40) e:SetRange(0x4)
+		e:SetTarget(function(e,tp,eg,ep,ev,re,r,rp,chk)
+			if chk==0 then return true end
+			local g=Group.CreateGroup()
+			for code=1000,1001 do
+				local m=Duel.GetMatchingGroup(Card.IsCode,tp,0x1,0,nil,code)
+				for i=1,n do local tc=m:GetFirst() m:RemoveCard(tc) g:AddCard(tc) end
+			end
+			Duel.SendtoGrave(g,0x40)
+			g:KeepAlive() e:SetLabelObject(g)
+			if info then Duel.SetOperationInfo(0,0x10000,nil,0,tp,1) end
+		end)
+		e:SetOperation(function(e,tp) op(tp,e:GetLabelObject()) end) c:RegisterEffect(e)
+	end
+	back(20,1,function(tp,g) Duel.SendtoHand(g,nil,0x40) end)
+	back(21,1,function(tp,g) Duel.SendtoDeck(g,nil,0,0x40) Duel.Draw(tp,1,0x40) end,true)
+	back(22,2,function(tp,g) Duel.SendtoDeck(g,nil,0,0x40) Duel.SortDecktop(tp,tp,4) end)
 	-- Summons counted for Nibiru: 5 by the user; 3 by the user and 2 by the next team; 5 by each
 	local function count(team,n) for i=1,n do Duel.RegisterFlagEffect(team,27204311,0x40000200,0,1) end end
 	ign(16,function(e,tp) count(tp,5) end)
@@ -144,6 +164,7 @@ struct Game {
 	std::map<int, int> responses;   // how many times a team still chains when it can
 	uint32_t choices = 0;           // cards offered at the last card selection
 	int winner = -1;
+	int asked_options = 0, option_pick = 0; // choices other than a team to attack
 	static char letter(int team) { return team >= 8 && team <= 11 ? static_cast<char>('A' + team - 8) : '?'; }
 	int teams;
 	std::map<int, int> blocked; // zones not offered at the last zone selection, by team
@@ -175,6 +196,24 @@ struct Game {
 	void note(const char* f, int a, int b) { char s[80]; std::sprintf(s, f, a, b); log.push_back(s); }
 	int count(const std::string& what) const { return static_cast<int>(std::count(log.begin(), log.end(), what)); }
 	int cards(int team, uint32_t loc) const { return static_cast<int>(pQueryCount(duel, static_cast<uint8_t>(8 + team), loc)); }
+	// Cards of one duelist's Deck list (1000 + 10 * team + duelist) in each duelist's hand or Deck
+	int held(int team, uint32_t loc, int holder, int from) const {
+		int found = 0;
+		const int all = cards(team, loc);
+		for(int seq = 0; seq < all; ++seq) {
+			OCG_QueryInfo q{}; q.flags = QUERY_CODE | QUERY_DUELIST; q.con = static_cast<uint8_t>(8 + team); q.loc = loc; q.seq = static_cast<uint32_t>(seq);
+			uint32_t len = 0; const auto* p = static_cast<const uint8_t*>(pQuery(duel, &len, &q));
+			int code = 0, duelist = -1;
+			for(const auto* end = p + len; p + 6 <= end;) {
+				uint16_t size; std::memcpy(&size, p, 2); uint32_t flag; std::memcpy(&flag, p + 2, 4);
+				if(flag == QUERY_CODE) std::memcpy(&code, p + 6, 4);
+				if(flag == QUERY_DUELIST) duelist = p[6];
+				p += 2 + size;
+			}
+			found += code == 1000 + 10 * team + from && duelist == holder;
+		}
+		return found;
+	}
 	int attack_sum(int team) const {
 		int sum = 0;
 		for(uint32_t seq = 0; seq < 7; ++seq) {
@@ -233,6 +272,7 @@ struct Game {
 					const int n = d[1]; int pick = 0;
 					attack_options.clear();
 					for(int i = 0; i < n; ++i) { uint64_t v; std::memcpy(&v, d + 2 + 8 * i, 8); const int team = static_cast<int>(v - TEAM_OPTION(8)); attack_options.push_back(team); if(team == attack_team) pick = i; }
+					if(attack_team < 0 && option_pick < n) { pick = option_pick; ++asked_options; }
 					put(pick); break;
 				}
 				case MSG_SELECT_YESNO: case MSG_SELECT_EFFECTYN: put(1); break;
@@ -242,6 +282,11 @@ struct Game {
 					std::vector<int32_t> r{ 0, static_cast<int32_t>(min) };
 					for(uint32_t i = 0; i < min; ++i) r.push_back(static_cast<int32_t>(choices - 1 - i));
 					pSetResponse(duel, r.data(), static_cast<uint32_t>(r.size() * 4)); break;
+				}
+				case MSG_SORT_CARD: {
+					const int team = *d++; const auto n = u32(); note("sort %c %d", letter(team), static_cast<int>(n));
+					std::vector<int8_t> r; for(uint32_t i = 0; i < n; ++i) r.push_back(static_cast<int8_t>(n - 1 - i));
+					pSetResponse(duel, r.data(), n); break;
 				}
 				case MSG_SELECT_POSITION: put(POS_FACEUP_ATTACK); break;
 				case MSG_SELECT_PLACE: case MSG_SELECT_DISFIELD: {
@@ -452,6 +497,25 @@ int main(int argc, char** argv) {
 		CHECK(g.count("recover B 1") == 1, "still there in B's turn");
 		g.end_turn(); g.use(10);
 		CHECK(g.count("recover C 2") == 1, "over after B's turn");
+	}
+	std::printf("== cards that come back go to their owner\n");
+	for(const uint32_t effect : { 20u, 21u, 22u }) {
+		Game g({ { A, 3001 } });
+		g.option_pick = 1; // whoever is chosen to draw, the cards still go to their owners
+		const int hand = g.held(A, LOCATION_HAND, 0, 0), deck = g.held(A, LOCATION_DECK, 0, 0);
+		g.use(effect);
+		g.show("returned");
+		CHECK(g.asked_options == (effect == 21), "effect %u asked %d times for a duelist", effect, g.asked_options);
+		for(const uint32_t loc : { static_cast<uint32_t>(LOCATION_HAND), static_cast<uint32_t>(LOCATION_DECK) })
+			CHECK(!g.held(A, loc, 0, 1) && !g.held(A, loc, 1, 0), "effect %u: a card went to the wrong teammate", effect);
+		if(effect == 20)
+			CHECK(g.held(A, LOCATION_HAND, 0, 0) == hand + 1 && g.held(A, LOCATION_HAND, 1, 1) == 6, "each duelist gets their own card back");
+		else
+			CHECK(g.held(A, LOCATION_DECK, 0, 0) == deck, "duelist 1's Deck must be complete again");
+		if(effect == 21)
+			CHECK(g.held(A, LOCATION_HAND, 1, 1) == 6, "the chosen duelist draws");
+		if(effect == 22)
+			CHECK(g.count("sort A 2") == 2, "each Deck's returned cards are put in order on their own");
 	}
 	std::printf("== conditions met by one opponent\n");
 	{
