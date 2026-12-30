@@ -172,14 +172,20 @@ def write_checks(folder, version, update_zip):
     return manifest
 
 
+def update_mac_site(site, version, mac_update_zip, mac_install_zip):
+    write_checks(os.path.join(site, "check", "mac"), version, mac_update_zip)
+    with open(os.path.join(site, "install-mac.sh"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(INSTALL_MAC.replace("@URL@", release_url(version, os.path.basename(mac_install_zip))))
+
+
 def update_site(site, version, update_zip, install_zip, notes, mac_update_zip=None, mac_install_zip=None):
     manifest = write_checks(os.path.join(site, "check"), version, update_zip)
     install_url = release_url(version, os.path.basename(install_zip))
     mac = ""
     if mac_update_zip:
-        write_checks(os.path.join(site, "check", "mac"), version, mac_update_zip)
-        with open(os.path.join(site, "install-mac.sh"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(INSTALL_MAC.replace("@URL@", release_url(version, os.path.basename(mac_install_zip))))
+        update_mac_site(site, version, mac_update_zip, mac_install_zip)
+    # Without a new Mac version the page keeps offering the last one
+    if os.path.exists(os.path.join(site, "install-mac.sh")):
         mac = f"""<h2>Mac</h2>
 <p>Open <b>Terminal</b>, paste this line and press Return:</p>
 <pre>curl -fsSL https://{OWNER}.github.io/{UPDATES_REPO}/install-mac.sh | bash</pre>
@@ -223,20 +229,26 @@ def main():
     ap.add_argument("--site", required=True, help="checkout of the teamplay-updates Pages repo")
     ap.add_argument("--notes", default="")
     ap.add_argument("--mac", help="mac.tar.gz from the Mac build on GitHub")
+    ap.add_argument("--mac-only", action="store_true", help="add the Mac files to a version that is out for Windows")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     update_zip = os.path.join(a.out, f"update-v{display_version(a.version)}.zip")
     install_zip = os.path.join(a.out, f"EDOPro-TeamPlay-v{display_version(a.version)}.zip")
-    build_update_zip(update_zip, a.bin, a.run)
-    count = build_install_zip(install_zip, a.bin, a.run, a.cardscripts)
-    zips = [update_zip, install_zip]
+    zips, count = [], 0
+    if not a.mac_only:
+        build_update_zip(update_zip, a.bin, a.run)
+        count = build_install_zip(install_zip, a.bin, a.run, a.cardscripts)
+        zips = [update_zip, install_zip]
     mac_zips = []
     if a.mac:
         mac_zips = [os.path.join(a.out, f"update-mac-v{display_version(a.version)}.zip"),
                     os.path.join(a.out, f"EDOPro-TeamPlay-v{display_version(a.version)}-mac.zip")]
         build_mac_update_zip(mac_zips[0], a.mac)
         build_install_zip(mac_zips[1], a.bin, a.run, a.cardscripts, a.mac)
-    update_site(a.site, a.version, update_zip, install_zip, a.notes, *mac_zips)
+    if a.mac_only:
+        update_mac_site(a.site, a.version, *mac_zips)
+    else:
+        update_site(a.site, a.version, update_zip, install_zip, a.notes, *mac_zips)
     for p in zips + mac_zips:
         print(f"{os.path.basename(p)}: {os.path.getsize(p) / 1e6:.1f} MB")
     print(f"install zip files: {count}")
