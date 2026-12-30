@@ -97,7 +97,7 @@ if ($macRun) {
     if ($MacOnly) { $mac += '--mac-only' }
 }
 Invoke-Native python (@('-I', "$root\tools\package.py", '--version', "$version", '--bin', "$root\edopro\bin\$cfg",
-    '--run', "$root\run", '--cardscripts', "$root\CardScripts", '--out', $out, '--site', $site, '--notes', $Notes) + $mac)
+    '--run', "$root\run", '--cardscripts', "$root\CardScripts", '--out', $out, '--site', $site) + $(if ($Notes) { @('--notes', $Notes) } else { @() }) + $mac)
 
 # 4. release assets
 $title = "Team Play v$display"
