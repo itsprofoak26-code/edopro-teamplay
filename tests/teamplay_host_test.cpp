@@ -44,7 +44,10 @@ int main(int argc, char** argv) {
 		room.partner_off = size > 1;
 		room.out_and_gone = teams > 2 && argc > 6 && !std::strcmp(argv[6], "gone");
 		if(room.out_and_gone) room.quit_midway = false;
-		if(room.Open(port)) {
+		const bool clock = argc > 6 && !std::strcmp(argv[6], "clock"); // odd seeds: the opponents are asked
+		if(clock) { room.time_limit = 4; room.quit_midway = false; }
+		if(clock) { if(room.Open(port)) room.StalledUndo(); }
+		else if(room.Open(port)) {
 			// Every third room somebody leaves in the middle; the others play a rematch
 			const bool leave = i % 3 == 2 && teams > 2 && !room.out_and_gone;
 			if(room.Play(leave ? 1 + static_cast<int>(seed % (room.Seats() - 1)) : -1) && !leave && !room.out_and_gone) {

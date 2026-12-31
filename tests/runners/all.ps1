@@ -3,9 +3,13 @@ $b=@((Start-Job {param($s) & "$s\host.ps1" -Build -BuildOnly} -ArgumentList $s),
 $null=$b|Wait-Job -Timeout 200; $o=$b|Receive-Job; $o|Select-Object -Last 8; if("$o" -match 'failed|error C'){return}
 "--- client"; & "$s\clients.ps1" -Prompts 60 -Runs '3,2,51,click;3,2,52,play;2,2,53,click;3,2,54,observe;3,3,55,click;3,1,56,observe' | Select-String '===|FAIL|PASS|TIMED|undo:|CRASH|HANG|cpp|DIFF|zones clicked|ended|client:|open:|same question'
 & "$s\clients.ps1" -Prompts 60 -Runs '4,2,61,click;4,2,62,play;4,3,63,click;4,2,64,observe;4,1,65,observe' | Select-String '===|FAIL|PASS|TIMED|undo:|CRASH|HANG|cpp|DIFF|zones clicked|ended|client:|open:|same question'
+"--- face-down banished cards"; & "$s\clients.ps1" -Prompts 40 -Runs '2,2,902,click;3,2,906,click;4,2,911,click' | Select-String '===|FAIL|PASS|TIMED|CRASH|HANG|cpp|DIFF|not the ones|face-down'
 "--- players leaving, then undo"; & "$s\clients.ps1" -Prompts 200 -Runs '4,2,302,gone;4,2,303,gone;3,2,307,gone' | Select-String '===|FAIL|PASS|TIMED|undone|CRASH|HANG|cpp|ended'
 $j=foreach($t in 3,4){ Start-Job {param($s,$t) "host, $t teams, players leaving"; & "$s\host.ps1" -Extra gone -Teams $t -Duelists 1 -Rooms 5 -Jobs 3 -First (30000+$t*100) -Wait 90 -Lines 200 | Select-String 'FAIL|exit|CRASH|undone after' | % Line} -ArgumentList $s,$t }
 $null=$j|Wait-Job -Timeout 130; $j|Receive-Job; $j|Remove-Job -Force
+"--- nobody answers an undo request: the clock runs on"
+$j=foreach($t in 2,3,4){ Start-Job {param($s,$t) "clock, $t teams"; & "$s\host.ps1" -Extra clock -Teams $t -Duelists 1 -Rooms 1 -Jobs 3 -First (45001+$t*10) -Wait 60 -Lines 60 | Select-String 'FAIL|exit|CRASH|clock|no undo' | % Line} -ArgumentList $s,$t }
+$null=$j|Wait-Job -Timeout 100; $j|Receive-Job; $j|Remove-Job -Force
 "--- host, engine, random duels"
 $j=foreach($x in @(3,2),@(3,1),@(3,3),@(4,1),@(4,2),@(4,3),@(2,2),@(2,3)){ Start-Job {param($s,$t,$d) "host $t teams of $d"; & "$s\host.ps1" -Teams $t -Duelists $d -Rooms 1 -First (3000+$t*100+$d) -Wait 90 -Lines 12} -ArgumentList $s,$x[0],$x[1] }
 $j+=Start-Job {param($s) "2-team duels against v18"; & "$s\fuzz.ps1" -Teams 2 -Jobs 3 -Count 5 -First 7000 -Compare 'symbols\v18\ocgcore.dll' -Lines 30} -ArgumentList $s

@@ -95,6 +95,11 @@ struct Room {
 	std::vector<uint8_t> dice_seen;
 	bool out_and_gone{ false }; // teams go out early, their players leave, and the others undo a lot
 	int undone_after_leaving{};
+	int clock[4]{ 9999, 9999, 9999, 9999 }; // what the host last said is left for each team this turn
+	int stalled{ -1 }; // -2: nobody answers the next undo request; then the team that asked
+	int time_limit{ 180 };
+	int face_down_checked{}; // banished cards of other teams the players were told about
+	bool desires{ false }; // Decks full of Pot of Desires, which banishes 10 cards face-down
 	bool just_gone{ false }; // take back the very action that defeated a team whose players have left
 	int limit;
 	std::function<bool(Bot&, const uint8_t*)> may_answer; // unset: always
@@ -117,6 +122,7 @@ struct Room {
 			if(extra && n_extra >= 10) continue;
 			cards.push_back(code); ++(extra ? n_extra : n_main);
 		}
+		if(desires) for(; n_main < 60; ++n_main) cards.push_back(35261759);
 		for(; n_main < 40; ++n_main) cards.push_back(staples[rng() % staples.size()]);
 		for(; n_extra < 15; ++n_extra) cards.push_back(extra_pool[rng() % extra_pool.size()]);
 		std::vector<uint32_t> buf{ static_cast<uint32_t>(cards.size()), 0u };
@@ -170,6 +176,18 @@ struct Room {
 			return;
 		case MSG_TEAM_TAKEOVER: ++takeovers; return;
 		case MSG_UPDATE_DATA: {
+			if(m[2] == LOCATION_REMOVED && (b.team < 0 || TeamIndex(m[1]) != b.team)) {
+				uint32_t code = 0, position = 0;
+				for(size_t at = 7; at + 6 <= len;) {
+					uint16_t part; std::memcpy(&part, m + at, 2); at += 2;
+					uint32_t flag; std::memcpy(&flag, m + at, 4);
+					if(flag == QUERY_CODE) std::memcpy(&code, m + at + 4, 4);
+					if(flag == QUERY_POSITION) std::memcpy(&position, m + at + 4, 4);
+					if(flag == QUERY_END) { if(position & POS_FACEDOWN) { ++face_down_checked; if(code) ++leaks; } code = position = 0; }
+					at += part;
+				}
+				return;
+			}
 			if(b.team < 0 || TeamIndex(m[1]) != b.team || m[2] != LOCATION_HAND) return;
 			b.hand.clear();
 			uint8_t whose = 0xff; uint32_t code = 0;
@@ -184,8 +202,10 @@ struct Room {
 			}
 			return;
 		}
+		case MSG_NEW_TURN: if(!b.catching && b.id == Seats()) std::fill(std::begin(clock), std::end(clock), 9999); return;
 		case MSG_START: {
 			++b.starts;
+			if(!b.catching && b.id == Seats()) std::fill(std::begin(clock), std::end(clock), 9999);
 			const uint8_t who = m[1];
 			b.team = who & 0xf;
 			if(teams > 2 && b.id < Seats() && order_pick >= 0) {
@@ -217,6 +237,7 @@ struct Room {
 		case 240: if(b.id == Seats()) { team_out[TeamIndex(m[1])] = true; if(!b.catching) ++outs; } return;
 		case MSG_TEAM_PROMPT_TAKEN: ++b.taken; b.prompt.clear(); b.held = false; b.Send(CTOS_TEAM_SYNC); return;
 		case MSG_TEAM_UNDO:
+			if(m[1] == TEAM_UNDO_ASK && stalled != -1) { stalled = m[2]; return; }
 			if(m[1] == TEAM_UNDO_ASK) { const uint8_t yes = rng() % 100 < 85 ? 1 : 2; b.Send(CTOS_TEAM_UNDO, &yes, 1); }
 			else if(m[1] == TEAM_UNDO_REJECTED && b.id == Seats()) ++undos_rejected;
 			else if(m[1] == TEAM_UNDO_NOTHING && !b.prompt.empty()) { answer(b.prompt.data(), teams, rng, 0, b.out); Answer(b); }
@@ -243,6 +264,19 @@ struct Room {
 		if((m[0] == MSG_SELECT_IDLECMD || m[0] == MSG_SELECT_BATTLECMD) && prompts < limit && (just_gone || rng() % (out_and_gone ? 4 : 15) == 0)) { const uint8_t ask = 0; b.Send(CTOS_TEAM_UNDO, &ask, 1); ++undos_asked; just_gone = false; return; }
 		Answer(b);
 	}
+	// The opponents never answer an undo request: the clock of the team that asked keeps running
+	void StalledUndo() {
+		stalled = -2; limit = 1 << 30;
+		if(!Until([&] { return stalled >= 0 || bots[0].over; }, 20000, "an undo request") || stalled < 0) { std::printf("  no undo was asked\n"); return; }
+		const auto start = std::chrono::steady_clock::now();
+		const int asker = stalled;
+		Until([&] { return bots[0].over || team_out[asker]; }, 20000, "the clock to run out");
+		const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+		std::printf("  the clock ran out after %d ms\n", static_cast<int>(took));
+		// The limit and the five seconds of grace the host adds, at one tick a second
+		if(took > (time_limit + 8) * 1000) Fail("the clock did not run while the opponents decided");
+		if(bots[0].over && TeamIndex(static_cast<uint8_t>(bots[0].winner)) == asker) Fail("the team without time won");
+	}
 	// Everybody sees the same roll; the highest one wins, and only teams that share it roll again
 	void Dice(Bot& b, const uint8_t* d, size_t len) {
 		const std::vector<uint8_t> packet(d, d + len);
@@ -268,6 +302,15 @@ struct Room {
 		switch(p[0]) {
 		case STOC_GAME_MSG: Game_(b, d, len - 1); break;
 		case STOC_TYPE_CHANGE: b.type = d[0] & 0xf; break;
+		case STOC_TIME_LIMIT: {
+			// An undo gives no time back: within a turn a clock only runs down
+			if(b.id != Seats()) break;
+			STOC_TimeLimit t; std::memcpy(&t, d, sizeof(t));
+			auto& left_now = clock[TeamIndex(t.player)];
+			if(t.left_time > left_now) Fail("team " + std::to_string(t.player) + " got time back: " + std::to_string(left_now) + " to " + std::to_string(t.left_time) + " seconds");
+			left_now = t.left_time;
+			break;
+		}
 		case STOC_CATCHUP: b.catching = d[0] != 0; break;
 		case STOC_ERROR_MSG: ++b.errors; Fail("bot " + std::to_string(b.id) + " got error " + std::to_string(d[0]) + " code " + std::to_string(len >= 9 ? *reinterpret_cast<const uint32_t*>(d + 4) : 0)); break;
 		case STOC_REMATCH: b.rematch = true; break;
@@ -334,7 +377,7 @@ struct Room {
 				CTOS_CreateGame g{};
 				const uint64_t flags = DUEL_MODE_MR5 | DUEL_TEAM_PLAY;
 				g.info.rule = 4; g.info.duel_rule = 5; g.info.no_check_deck_content = 1; g.info.team_count = static_cast<uint8_t>(teams > 2 ? teams : 0); g.info.undo_ask = UndoAsk();
-				g.info.start_lp = StartLP(); g.info.start_hand = 5; g.info.draw_count = 1; g.info.time_limit = 180;
+				g.info.start_lp = StartLP(); g.info.start_hand = 5; g.info.draw_count = 1; g.info.time_limit = static_cast<uint16_t>(time_limit);
 				g.info.duel_flag_low = static_cast<uint32_t>(flags); g.info.duel_flag_high = static_cast<uint32_t>(flags >> 32);
 				g.info.handshake = SERVER_HANDSHAKE; g.info.version = version; g.info.team1 = g.info.team2 = size; g.info.best_of = 1;
 				g.info.sizes = { { 40, 60 }, { 0, 15 }, { 0, 15 } };

@@ -41,7 +41,8 @@ A team mode where **all teammates are active at the same time**. Teams have 1 to
   choices for an effect activated from your teammate's hand.
 - **Simultaneous answers:** the first answer the server receives is used. The other teammate's
   prompt closes.
-- **Time limit:** one clock per **team**.
+- **Time limit:** one clock per **team**. It keeps running through an undo: taking back an action gives no
+  time back, and with **Undo: ask opponents** it also runs while the opponents decide.
 
 ## Extra Deck
 

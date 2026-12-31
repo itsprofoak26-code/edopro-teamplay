@@ -119,6 +119,50 @@ static void BlockedUpdate() {
 	Shot("21_update_menu");
 }
 
+// A teammate takes an action back while we look through a pile: the pile closes, and nothing in it is used again
+static void UndoWhileBrowsing(Room& r, Bot& mate, const std::function<void()>& answer_one, const std::function<bool()>& menu) {
+	for(const int location : { LOCATION_EXTRA, LOCATION_GRAVE }) {
+		if(!menu()) return;
+		{ std::lock_guard<std::mutex> g(room_lock); answer_one(); } // something to take back
+		if(!menu()) return;
+		Idle();
+		bool open = false;
+		OnMain([&] {
+			for(int side = 0; side < mainGame->Sides() && !open; ++side) {
+				const auto& pile = location == LOCATION_EXTRA ? mainGame->dField.extra[side] : mainGame->dField.grave[side];
+				if(pile.empty()) continue;
+				mainGame->dField.ShowPileDisplayCards(location, side);
+				open = true;
+			}
+		});
+		if(!open) { std::printf("  no pile %d to look through\n", location); continue; }
+		Wait(600);
+		irr::core::position2di p; OnMain([&] { p = mainGame->btnCardDisplay[2]->getAbsolutePosition().getCenter(); });
+		Mouse(irr::EMIE_MOUSE_MOVED, p.X, p.Y); Frames(3);
+		Shot(location == LOCATION_EXTRA ? "15_browse_extra" : "15_browse_grave");
+		const auto before = r.undos_done;
+		int left = 0, turn = 0; OnMain([&] { left = mainGame->dInfo.time_left[0]; turn = mainGame->dInfo.turn; });
+		{ std::lock_guard<std::mutex> g(room_lock); const uint8_t ask = 0; mate.Send(CTOS_TEAM_UNDO, &ask, 1); }
+		for(int i = 0; i < 150; ++i) { // the mouse keeps moving over the cards and the scroll bar
+			Mouse(irr::EMIE_MOUSE_MOVED, p.X + (i % 5 - 2) * 125, p.Y + i % 7);
+			OnMain([&] {
+				irr::SEvent e{}; e.EventType = irr::EET_GUI_EVENT; e.GUIEvent.Caller = mainGame->scrDisplayList; e.GUIEvent.EventType = irr::gui::EGET_SCROLL_BAR_CHANGED;
+				if(mainGame->scrDisplayList->isTrulyVisible()) mainGame->device->postEventFromUser(e);
+			});
+			Sleep(10);
+		}
+		Idle();
+		const bool undone = r.undos_done > before;
+		std::printf("  undo while browsing pile %d: %s\n", location, undone ? "done" : "nothing to undo");
+		if(!undone) continue;
+		if(Shown(mainGame->wCardDisplay)) Fail("the pile is still open after the undo");
+		int left_after = 0, turn_after = 0; OnMain([&] { left_after = mainGame->dInfo.time_left[0]; turn_after = mainGame->dInfo.turn; });
+		std::printf("  our clock: %d seconds in turn %d, %d in turn %d after the undo\n", left, turn, left_after, turn_after);
+		if(left_after > left && turn_after == turn) Fail("the undo gave time back");
+		CompareBoards("after the undo while browsing");
+	}
+}
+
 static void Script(int teams, int size, uint32_t seed, int prompts, const std::string& mode) {
 	const uint16_t port = static_cast<uint16_t>(21000 + seed % 10000);
 	static constexpr ClientVersion version{ EXPAND_VERSION(CLIENT_VERSION) };
@@ -152,6 +196,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 	if(!WaitFor([] { return mainGame->wHostPrepare->isVisible() && mainGame->dInfo.isInLobby; }, 5000, "the room")) return;
 	Wait(800); // the window unfolds first
 	static Room r(teams, size, seed);
+	r.desires = seed >= 900; // face-down banished cards
 	room = &r;
 	const int seats = r.Seats();
 	if(watching) {
@@ -316,6 +361,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 			}
 			return false;
 		};
+		UndoWhileBrowsing(r, mate, [&] { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); }, Menu);
 		if(Menu()) {
 			// One action, so that there is something to take back
 			{ std::lock_guard<std::mutex> g(room_lock); answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); }
@@ -358,6 +404,7 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 		} else if(!r.bots[spectator].over) Fail("our turn never came");
 		stop_menu = false; hold = true; Idle();
 	}
+	if(r.desires) { std::printf("  face-down banished cards of our team compared: up to %d; %d of other teams looked at, %d shown\n", face_down_seen, r.face_down_checked, r.leaks); if(r.leaks) Fail("hidden cards were sent to another team"); if(!face_down_seen) Fail("nothing was banished face-down"); }
 	// The other teams give up, the one after us first
 	EndState end = Now();
 	if(!r.bots[spectator].over) {
@@ -366,11 +413,17 @@ static void Script(int teams, int size, uint32_t seed, int prompts, const std::s
 			end = Now();
 			{ std::lock_guard<std::mutex> g(room_lock); for(int i = first; i < spectator; ++i) if(r.bots[i].team == team) { r.bots[i].Send(CTOS_SURRENDER); break; } }
 			if(side == teams - 1) break;
-			hold = false;
-			for(int t = 0; t < 1500; ++t) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(r.team_out[team] || r.bots[spectator].over) break;
-				if(clicking && mate.held) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); } }
-			hold = true;
-			Idle();
+			// An undo right after it went out goes back to just before that: the next action takes it out again
+			for(int again = 0; again < 8; ++again) {
+				const auto undos = r.undos_done;
+				hold = false;
+				for(int t = 0; t < 1500; ++t) { Sleep(10); std::lock_guard<std::mutex> g(room_lock); if(r.team_out[team] || r.bots[spectator].over) break;
+					if(clicking && mate.held) { answer(mate.prompt.data(), teams, r.rng, mate.tries, mate.out); r.Answer(mate); } }
+				hold = true;
+				Idle();
+				if(r.team_out[team] || r.bots[spectator].over || r.undos_done == undos) break;
+				std::printf("  team %d was out, and an undo went back to before that\n", team);
+			}
 			State("a team gave up");
 			Shot("10_team_out");
 			if(!r.team_out[team] && !r.bots[spectator].over) { // over: it was the last one but one

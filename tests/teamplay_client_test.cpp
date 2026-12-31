@@ -300,6 +300,7 @@ static void PumpThread() {
 	while(!stop_pump) { bool any; { std::lock_guard<std::mutex> g(room_lock); any = room->Pump(); if(!hold) room->Release(); } if(!any) Sleep(2); }
 }
 // The board the client shows against the one in the host's engine; nobody may be answering meanwhile
+static int face_down_seen = 0; // most face-down banished cards of our own team at once
 static void CompareBoards(const char* when) {
 	int wrong = 0;
 	for(int attempt = 0; attempt < 40; ++attempt) {
@@ -319,7 +320,32 @@ static void CompareBoards(const char* when) {
 				for(auto& l : lists) {
 					const auto mine = static_cast<uint32_t>(std::count_if(l.cards.begin(), l.cards.end(), [](auto* c) { return c != nullptr; }));
 					const auto real = host->pduel->DuelQueryCount(team, l.loc);
-					if(mine != real) { ++wrong; if(report) std::printf("    side %d (team %d) %s: %u shown, %u in the duel\n", s, team, l.name, mine, real); }
+					if(mine != real) { ++wrong; if(report) std::printf("    side %d (team %d) %s: %u shown, %u in the duel\n", s, team, l.name, mine, real); continue; }
+					// Cards our side may look at at any time, on anybody's turn: which ones they are
+					if(l.loc != LOCATION_GRAVE && (s != 0 || mainGame->dInfo.IsObserver() || l.loc == LOCATION_DECK)) continue;
+					uint32_t len = 0;
+					OCG_QueryInfo info{ QUERY_CODE, team, l.loc };
+					const auto* found = static_cast<const uint8_t*>(host->pduel->DuelQueryLocation(&len, &info));
+					if(!len) continue;
+					// For each card { size, flag, value }..., the last flag being QUERY_END; just a size of 0 for an empty zone
+					size_t at = 0; int unknown = 0, face_down = 0;
+					for(uint32_t i = 4; i + 2 <= len && at < l.cards.size();) {
+						const auto* card = l.cards[at++];
+						uint32_t code = 0; bool empty = false;
+						for(;;) {
+							uint16_t part; std::memcpy(&part, found + i, 2); i += 2;
+							if(!part) { empty = true; break; }
+							uint32_t flag; std::memcpy(&flag, found + i, 4);
+							if(flag == QUERY_CODE) std::memcpy(&code, found + i + 4, 4);
+							i += part;
+							if(flag == QUERY_END) break;
+						}
+						if(!card || empty) continue;
+						if(card->code != code) ++unknown;
+						if(l.loc == LOCATION_REMOVED && (card->position & POS_FACEDOWN)) ++face_down;
+					}
+					face_down_seen = std::max(face_down_seen, face_down);
+					if(unknown) { ++wrong; if(report) std::printf("    side %d (team %d) %s: %d of %d cards are not the ones in the duel (%d face-down)\n", s, team, l.name, unknown, (int)at, face_down); }
 				}
 			}
 		});
