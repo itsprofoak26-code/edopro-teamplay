@@ -147,6 +147,69 @@ static std::vector<std::vector<uint8_t>> messages(const std::vector<uint8_t>& ba
 	return list;
 }
 
+// Who is asked, and where cards go back to, for every chain link (printed per card with FUZZ_ASKED set):
+//   a team picks among the cards of a team that is neither itself nor the card's user;
+//   a duelist is asked for although the effect only returns cards;
+//   a card goes back to the hand, Deck or Extra Deck of a team that does not own it.
+struct Asked {
+	struct Link { uint32_t code = 0; uint8_t team = 0; int duelist_asked = 0, returned = 0, needs = 0; };
+	std::map<uint32_t, Link> links;
+	uint32_t active = 0;
+	bool solving = false;
+	std::map<std::string, std::pair<int, uint32_t>> found;
+	int picks = 0, returns = 0;
+	void note(const char* what, uint32_t code) { auto& f = found[what + std::to_string(code)]; if(++f.first == 1) f.second = current_seed; }
+	void close(uint32_t count) {
+		auto it = links.find(count);
+		if(it == links.end()) return;
+		if(it->second.duelist_asked && it->second.returned && !it->second.needs && it->second.code != 61705417) note("asked for a duelist only to return cards: ", it->second.code);
+		links.erase(it);
+	}
+	static bool same(uint8_t a, uint8_t b) { return a == b; }
+	void see(const uint8_t* m, uint32_t l, Engine& e, OCG_Duel duel) {
+		const auto u32 = [m](size_t at) { uint32_t v; std::memcpy(&v, m + at, 4); return v; };
+		auto* link = links.count(active) ? &links[active] : nullptr;
+		switch(m[0]) {
+		case MSG_CHAINING: { active = u32(29); solving = false; links[active] = { u32(1), m[15] }; break; }
+		case MSG_CHAINED: active = 0; break;
+		case MSG_CHAIN_SOLVING: active = m[1]; solving = true; break;
+		case MSG_CHAIN_SOLVED: close(m[1]); active = 0; break;
+		case MSG_CHAIN_END: links.clear(); active = 0; break;
+		case MSG_DRAW: if(link) ++link->needs; break;
+		case MSG_CONFIRM_DECKTOP: if(link) ++link->needs; break;
+		case MSG_SELECT_CARD: {
+			if(!link || m[1] == link->team) break;
+			++picks;
+			const auto n = u32(11);
+			for(uint32_t i = 0; i < n; ++i) { const auto con = m[15 + 14 * i + 4]; if(con != m[1] && con != link->team) { note("the wrong opponent picks: ", link->code); break; } }
+			break;
+		}
+		case MSG_SELECT_OPTION: {
+			if(!link || !solving || l < 11) break; // draws and discards are asked about at activation
+			uint64_t first; std::memcpy(&first, m + 3, 8);
+			if(first >= TEAM_DUELIST_OPTION(0, 0) && first < TEAM_DUELIST_OPTION(12, 0) && first != TEAM_ASK_ATTACK) ++link->duelist_asked;
+			break;
+		}
+		case MSG_MOVE: {
+			constexpr int shared = LOCATION_ONFIELD | LOCATION_GRAVE | LOCATION_REMOVED, hidden = LOCATION_HAND | LOCATION_DECK | LOCATION_EXTRA;
+			const uint8_t from = m[6], con = m[15], to = m[16];
+			if(link && (from & LOCATION_DECK) && !(to & hidden)) ++link->needs;
+			if((from & 0x80) || (to & 0x80) || !(from & shared) || !(to & hidden)) break;
+			++returns;
+			if(link) ++link->returned;
+			OCG_QueryInfo info{ QUERY_CODE | QUERY_OWNER, con, to }; info.seq = u32(17);
+			uint32_t len = 0; const auto* q = Query ? static_cast<const uint8_t*>(Query(duel, &len, &info)) : nullptr;
+			uint32_t code = 0; int owner = -1;
+			for(uint32_t at = 0; q && at + 6 <= len;) { uint16_t size; std::memcpy(&size, q + at, 2); uint32_t flag; std::memcpy(&flag, q + at + 2, 4); if(flag == QUERY_CODE) std::memcpy(&code, q + at + 6, 4); if(flag == QUERY_OWNER) owner = q[at + 6]; at += 2 + size; if(flag == QUERY_END) break; }
+			if(code && code == u32(1) && owner >= 0 && owner != con && !(link && (link->code == 27911549 || link->code == 61705417))) // Parasite Paracide and Graverobber are meant to
+				note("returned to a team that does not own it: ", link ? link->code : 0);
+			break;
+		}
+		default: break;
+		}
+	}
+	void* (*Query)(OCG_Duel, uint32_t*, const OCG_QueryInfo*){};
+};
 static void print_stack(HANDLE thread, CONTEXT c) {
 	const auto process = GetCurrentProcess();
 	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
@@ -227,8 +290,12 @@ int main(int argc, char** argv) {
 	}
 	int finished = 0, stuck = 0, different = 0, limit = 0; long long answers = 0, turns = 0, attacks = 0, tokens = 0, outs = 0, chains = 0;
 	std::map<int, int> stuck_on, wins;
+	Asked asks;
+	const bool check_asked = std::getenv("FUZZ_ASKED") != nullptr;
+	asks.Query = reinterpret_cast<decltype(asks.Query)>(GetProcAddress(a.lib, "OCG_DuelQuery"));
 	for(uint32_t seed = first; seed < first + count; ++seed) {
 		current_seed = seed;
+		asks.links.clear(); asks.active = 0;
 		Game ga(a, seed, teams, duelists);
 		std::unique_ptr<Game> gb(compare ? new Game(b, seed, teams, duelists) : nullptr);
 		std::mt19937 rng(seed * 7919 + 13);
@@ -254,6 +321,7 @@ int main(int argc, char** argv) {
 			for(size_t p = 0; p + 4 < ma.size();) {
 				uint32_t l; std::memcpy(&l, &ma[p], 4); p += 4;
 				const uint8_t* m = &ma[p];
+				if(check_asked) asks.see(m, l, a, ga.duel);
 				if(m[0] == MSG_RETRY) retry = true;
 				else if(m[0] == MSG_WIN) { ++finished; ++wins[m[1]]; over = true; }
 				else if(m[0] == MSG_NEW_TURN) ++turns;
@@ -284,6 +352,8 @@ int main(int argc, char** argv) {
 	std::printf("\n");
 	for(auto& w : wins) std::printf("  won by %d: %d\n", w.first, w.second);
 	for(auto& s : stuck_on) std::printf("  stuck on message %d: %d\n", s.first, s.second);
+	if(check_asked) std::printf("  %d choices by another team than the user, %d cards returned\n", asks.picks, asks.returns);
+	for(auto& f : asks.found) std::printf("  ASKED x%d, first in seed %u: %s\n", f.second.first, f.second.second, f.first.c_str());
 	for(auto& e : a.errors) std::printf("  [script error x%d, first in seed %u] %s\n", e.second.first, e.second.second, e.first.c_str());
-	return different || stuck ? 1 : 0;
+	return different || stuck || !asks.found.empty() ? 1 : 0;
 }

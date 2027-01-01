@@ -161,6 +161,9 @@ owner's Deck, and the chosen duelist draws. If returned cards are placed "in any
 several Decks, each Deck is put in order separately. Only a card taken from another team, which has no
 owner on yours, asks which duelist gets it.
 
+With three or four teams, cards returned to "your opponent's" hand or Deck go back to the team that owns them.
+Only when you give an opponent a card that is not theirs (*Parasite Paracide*) do you choose which one.
+
 ### Continuous effects
 Effects that are never activated (e.g. a field card whose ATK = cards in your hand) follow
 where the card is. On the field, GY or banished: team-wide (rule 2).
@@ -278,6 +281,9 @@ team has passed in a row.
     Token, with the combined original ATK and DEF of the monsters that team lost.
 - A card that follows up on what one team did stays with that team. *Droll & Lock Bird* can be used in
   response to any opposing team adding a card, and stops only that team.
+- "Your opponent chooses": the team whose cards they are chooses. If several opposing teams have cards to
+  choose from, each chooses among its own. *Exosister Betrayal*: "your opponent banishes 1 of them" is
+  asked of the team whose monsters were sent to the GY.
 - "Target 1 card" is one card in total.
 - "Your opponent's next turn" is the next turn of any opposing team.
 - Cards tributed for a cost all come from one team.

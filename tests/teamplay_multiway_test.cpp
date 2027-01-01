@@ -122,6 +122,35 @@ function c3001.initial_effect(c)
 		local x=Effect.CreateEffect(c) x:SetType(0x2) x:SetCode(67) x:SetTargetRange(0,0x10) Duel.RegisterEffect(x,tp)
 		Duel.Recover(tp,1+Duel.GetMatchingGroupCount(Card.IsAbleToRemove,tp,0,0x10,nil)+10*Duel.GetLocationCount(9,0x4),0x40)
 	end)
+	-- Only team C (10) has cards in its GY: "your opponent banishes 1 of them", "your opponent targets 1 card in
+	-- their GY", "return your opponents' cards to their hand" and "to the top of their Deck in any order"
+	local function fill(team,n)
+		local g=Duel.GetMatchingGroup(ANY,team,0x1,0,nil)
+		for i=1,n do local tc=g:GetFirst() g:RemoveCard(tc) Duel.SendtoGrave(tc,0x40) end
+	end
+	ign(30,function(e,tp) fill(10,2)
+		local opp=1-tp
+		Duel.Remove(Duel.GetMatchingGroup(ANY,tp,0,0x10,nil):FilterSelect(opp,Card.IsAbleToRemove,1,1,nil,opp),0x5,0x40)
+	end)
+	ign(31,function(e,tp) fill(10,2) Duel.SelectTarget(1-tp,ANY,1-tp,0x10,0,1,1,nil) end)
+	ign(32,function(e,tp) fill(10,2) Duel.SendtoHand(Duel.GetMatchingGroup(ANY,tp,0,0x10,nil),1-tp,0x40) end)
+	ign(33,function(e,tp) fill(10,2)
+		Duel.SendtoDeck(Duel.GetMatchingGroup(ANY,tp,0,0x10,nil),1-tp,0,0x40)
+		Duel.SortDecktop(tp,1-tp,2)
+	end)
+	-- One card of each teammate: to the top of the Deck in any order, and from there to the bottom
+	ign(34,function(e,tp)
+		local g=Group.CreateGroup()
+		for code=1000,1001 do g:AddCard(Duel.GetMatchingGroup(Card.IsCode,tp,0x1,0,nil,code):GetFirst()) end
+		Duel.SendtoGrave(g,0x40)
+		Duel.SendtoDeck(g,nil,0,0x40)
+		Duel.SortDecktop(tp,tp,2)
+		for i=1,2 do
+			local tc=Duel.GetDecktopGroup(tp,1):GetFirst()
+			if g:IsContains(tc) then Duel.Recover(tp,77,0x40) end
+			Duel.MoveSequence(tc,1)
+		end
+	end)
 	ign(16,function(e,tp) count(tp,5) end)
 	ign(17,function(e,tp) count(tp,3) count(9,2) end)
 	ign(18,function(e,tp) count(tp,5) count(9,5) end)
@@ -619,6 +648,27 @@ int main(int argc, char** argv) {
 			CHECK(g.held(A, LOCATION_HAND, 1, 1) == 6, "the chosen duelist draws");
 		if(effect == 22)
 			CHECK(g.count("sort A 2") == 2, "each Deck's returned cards are put in order on their own");
+	}
+	{
+		Game g({ { A, 3001 } });
+		g.use(34); g.show("top, then bottom");
+		CHECK(g.asked_options == 0, "nobody is asked whose Deck the returned cards are in");
+		CHECK(g.count("recover A 77") == 2, "the cards taken from the top must be the returned ones");
+	}
+	std::printf("== the opponent whose cards they are\n");
+	for(const uint32_t effect : { 30u, 31u }) {
+		Game g({ { A, 3001 }, { B, 1010 }, { C, 1020 } });
+		g.use(effect); g.show("C's GY");
+		CHECK(g.count("select C 1") == 1 && g.count("select B 1") == 0, "effect %u: C must choose among C's cards", effect);
+		if(effect == 30) CHECK(g.cards(C, LOCATION_REMOVED) == 1, "C banishes 1 card");
+	}
+	for(const uint32_t effect : { 32u, 33u }) {
+		Game g({ { A, 3001 }, { B, 1010 }, { C, 1020 } });
+		const int deck = g.cards(C, LOCATION_DECK), hand = g.cards(C, LOCATION_HAND), other = g.cards(B, LOCATION_HAND) + g.cards(B, LOCATION_DECK);
+		g.use(effect); g.show("C's cards go back");
+		CHECK(g.asked_options == 0, "effect %u asked who gets the cards", effect);
+		CHECK(g.cards(B, LOCATION_HAND) + g.cards(B, LOCATION_DECK) == other, "effect %u: B got C's cards", effect);
+		CHECK(g.cards(C, LOCATION_HAND) + g.cards(C, LOCATION_DECK) == hand + deck, "effect %u: C's cards must come back", effect);
 	}
 	std::printf("== conditions met by one opponent\n");
 	{

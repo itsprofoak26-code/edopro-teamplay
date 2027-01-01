@@ -113,9 +113,6 @@ static bool SavePicture(const std::string& name) {
 }
 
 // The host's duel, to compare the client's board with
-template<auto Member> struct Reveal { friend DuelMode** HostDuel() { return Member; } };
-DuelMode** HostDuel();
-template struct Reveal<&NetServer::duel_mode>;
 
 template<auto Member> struct RevealQueue { friend std::deque<std::vector<uint8_t>>* ClientQueue() { return Member; } };
 std::deque<std::vector<uint8_t>>* ClientQueue();

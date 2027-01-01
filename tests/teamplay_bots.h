@@ -35,6 +35,10 @@ static SOCKET LoopbackSocket(int family, int type, int protocol) {
 #undef socket
 
 using namespace ygo;
+// The host's duel, to compare with what the players are told
+template<auto Member> struct Reveal { friend DuelMode** HostDuel() { return Member; } };
+DuelMode** HostDuel();
+template struct Reveal<&NetServer::duel_mode>;
 static std::vector<uint32_t> staples;
 static std::map<uint16_t, std::vector<uint32_t>> by_set;
 static int failures = 0;
@@ -52,6 +56,7 @@ struct Bot {
 	int winner{ -1 };
 	std::map<int, int> seen;
 	int toggling{ 0 };             // switched it ON and OFF again: prompts around that time do not count (the switch may only arrive with the next prompt)
+	int started_by{ -1 };          // who said yes to the effect being activated
 	bool hides{ false };           // "Partner: OFF": only wants the prompts that are for them
 	std::vector<std::pair<uint8_t, uint32_t>> hand; // whose each card in the team's hand is, and which card
 	void Send(uint8_t proto, const void* data = nullptr, size_t len = 0) {
@@ -137,13 +142,43 @@ struct Room {
 		for(size_t i = 0; i < data.size() && i < 260; ++i) s += " " + std::to_string(data[i]);
 		history.push_back(s); if(history.size() > 14) history.pop_front();
 	}
-	void Answer(Bot& b) { Note(b, "asked", b.prompt); Note(b, "answers", b.out); b.held = false; b.Send(CTOS_RESPONSE, b.out.data(), b.out.size()); }
+	void Answer(Bot& b) {
+		// "Use this effect?" answered with yes: what follows is for this duelist
+		if(b.team >= 0) said_yes[b.team] = !resolving && b.prompt[0] == MSG_SELECT_EFFECTYN && b.out[0] ? b.id : -1;
+		Note(b, "asked", b.prompt); Note(b, "answers", b.out); b.held = false; b.Send(CTOS_RESPONSE, b.out.data(), b.out.size());
+	}
 	// Answers what may_answer kept back
 	void Release() {
 		for(auto& b : bots)
 			if(b.open && b.held && !b.prompt.empty() && (!release_filter || release_filter(b, b.prompt.data()))) { answer(b.prompt.data(), teams, rng, b.tries, b.out); Answer(b); }
 	}
 	// "Partner: OFF": a "chain?" window about the hand must offer something of this duelist's own
+	// The same for the targets and choices of an effect a teammate said yes to
+	void CheckStarted(Bot& b, const uint8_t* m) {
+		if(m[0] == MSG_CHAIN_SOLVING) resolving = true;
+		else if(m[0] == MSG_CHAIN_END || m[0] == MSG_NEW_TURN) resolving = false;
+		if(b.team < 0 || b.catching) return;
+		if(m[0] == MSG_SELECT_EFFECTYN && b.hides && !b.toggling && !resolving) {
+			// The host waits for the answer, so its engine can be asked whose card this is
+			auto* host = *HostDuel();
+			OCG_QueryInfo info{ QUERY_DUELIST, m[6], m[7] }; std::memcpy(&info.seq, m + 8, 4);
+			uint32_t len = 0;
+			const auto* q = host && host->pduel ? static_cast<const uint8_t*>(host->pduel->DuelQuery(&len, &info)) : nullptr;
+			if(q && len >= 7 && TeamIndex(m[6]) == b.team) {
+				if(q[6] == b.type % size) ++own_effects;
+				else { ++foreign_effects; std::printf("  a duelist was asked whether to use their teammate's card\n"); }
+			}
+		}
+		if(m[0] == MSG_CHAINING) b.started_by = TeamIndex(m[15]) == b.team ? said_yes[b.team] : -1;
+		else if(m[0] == MSG_CHAINED || (m[0] == MSG_TEAM_UNDO && m[1] == TEAM_UNDO_RESET)) b.started_by = -1;
+		else if((m[0] == MSG_SELECT_CARD || m[0] == MSG_SELECT_OPTION) && b.started_by >= 0 && TeamIndex(m[1]) == b.team) {
+			if(b.id == b.started_by) ++own_choices;
+			else if(b.hides && !b.toggling) { ++foreign_choices; std::printf("  bot %d was asked %d for an effect bot %d started\n", b.id, m[0], b.started_by); }
+		}
+	}
+	int said_yes[4]{ -1, -1, -1, -1 };
+	bool resolving{ false };
+	int own_choices{}, foreign_choices{}, own_effects{}, foreign_effects{};
 	void CheckOwn(const Bot& b, const uint8_t* m, size_t len) {
 		if(!b.hides || b.toggling || m[0] != MSG_SELECT_CHAIN || len < 16) return;
 		uint32_t n; std::memcpy(&n, m + 12, 4);
@@ -161,6 +196,7 @@ struct Room {
 	void Game_(Bot& b, const uint8_t* m, size_t len) {
 		++b.seen[m[0]];
 		CheckOwn(b, m, len);
+		CheckStarted(b, m);
 		switch(m[0]) {
 		case MSG_TEAM_INFO:
 			b.hides = partner_off && b.team >= 0 && b.id % size == size - 1;
@@ -453,6 +489,10 @@ struct Room {
 		if(partner_off) {
 			std::printf("  Partner: OFF: waited %d times, %d windows with something of their own, %d with only a teammate's cards, %d offered after 30 s, switched %d times\n", waits, own_chains, foreign_chains, takeovers, toggles);
 			if(foreign_chains > takeovers) Fail("a duelist with Partner: OFF was asked about a teammate's cards");
+			std::printf("  choices for effects somebody said yes to: %d seen by that duelist, %d by a teammate with Partner: OFF\n", own_choices, foreign_choices);
+			std::printf("  use this effect: asked %d times about the duelist's own card, %d about a teammate's\n", own_effects, foreign_effects);
+			if(foreign_effects > takeovers) Fail("a duelist with Partner: OFF was asked whether to use a teammate's card");
+			if(foreign_choices > takeovers) Fail("a duelist with Partner: OFF had to choose for an effect their teammate used");
 			if(!waits && size > 1) Fail("Partner: OFF never hid anything");
 		}
 		std::fflush(stdout);
