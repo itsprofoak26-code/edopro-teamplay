@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dbghelp.h>
 #include <cstdio>
+#include <tlhelp32.h>
 #pragma comment(lib, "dbghelp.lib")
 static void PrintStack(CONTEXT c, HANDLE thread) {
 	const auto process = GetCurrentProcess();
@@ -21,6 +22,24 @@ static void PrintStack(CONTEXT c, HANDLE thread) {
 		std::printf("  %s %s:%lu\n", named ? s->Name : "?", lined ? line.FileName : "", lined ? line.LineNumber : 0);
 	}
 	std::fflush(stdout);
+}
+// What every other thread is doing
+static void PrintThreads() {
+	const auto snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	THREADENTRY32 t{ sizeof(t) };
+	for(BOOL more = Thread32First(snap, &t); more; more = Thread32Next(snap, &t)) {
+		if(t.th32OwnerProcessID != GetCurrentProcessId() || t.th32ThreadID == GetCurrentThreadId()) continue;
+		const auto thread = OpenThread(THREAD_ALL_ACCESS, FALSE, t.th32ThreadID);
+		if(!thread) continue;
+		SuspendThread(thread);
+		CONTEXT c{}; c.ContextFlags = CONTEXT_FULL;
+		const bool got = GetThreadContext(thread, &c) != 0;
+		ResumeThread(thread);
+		std::printf("thread %lu\n", t.th32ThreadID);
+		if(got) PrintStack(c, thread);
+		CloseHandle(thread);
+	}
+	CloseHandle(snap);
 }
 static LONG WINAPI OnCrash(EXCEPTION_POINTERS* info) {
 	const auto code = info->ExceptionRecord->ExceptionCode;

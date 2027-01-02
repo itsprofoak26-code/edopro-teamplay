@@ -22,7 +22,7 @@ if($BuildOnly){ "built"; return }
 $js = foreach($i in 0..($Jobs-1)){ $d="$bin\rooms\$Name$Teams$Duelists$i"; New-Item -ItemType Directory -Force $d | Out-Null
  Start-Job -ArgumentList $d,"$bin\$Name.exe",$root.Replace('\','/'),$Teams,$Duelists,($First+$i*1000),$Rooms,$Extra -ScriptBlock { param($d,$e,$r,$t,$n,$f,$c,$x) Set-Location $d; & cmd /c "$e $r $t $n $f $c $x 2>&1"; "exit $LASTEXITCODE" } }
 $null=$js | Wait-Job -Timeout $Wait; "running after wait: $(@($js | Where-Object State -eq Running).Count)"
-$js | Receive-Job | ForEach-Object { "$_".Substring(0,[Math]::Min(260,"$_".Length)) } | Select-Object -First $Lines
+$js | Receive-Job | ForEach-Object { "$_".Substring(0,[Math]::Min(900,"$_".Length)) } | Select-Object -First $Lines
 $js | Stop-Job; $js | Remove-Job -Force
 
 

@@ -284,6 +284,19 @@ team has passed in a row.
 - "Your opponent chooses": the team whose cards they are chooses. If several opposing teams have cards to
   choose from, each chooses among its own. *Exosister Betrayal*: "your opponent banishes 1 of them" is
   asked of the team whose monsters were sent to the GY.
+- "Each player can" and "your opponent can": every team is asked on its own, in turn order, and only if it
+  has something to use. Everyone who says yes does it. *Dark Magical Curtain*: each team with a DARK
+  Spellcaster may summon one.
+  - If one "yes" stops the effect or replaces it ("your opponent can discard 1 card to negate this"), the
+    opponents are asked in turn until one says yes.
+  - About a targeted card, only the team that controls it is asked.
+- Cards that look at what both players did ("if a Spell was activated this turn", "3 or more attacks were
+  declared this turn", "both players take damage") count every team, whoever's turn it is: *Verre, the Maid of
+  Endymion*, *Lady Labrynth*, *Sangen Kaiho*, *You're Finished*.
+- "The difference between the players' LP" (*Number 35: Ravenous Tarantula*) is the largest one between you and an
+  opponent.
+- *Final Countdown* counts 20 turns of the duel, whoever plays them.
+- Effects between two players (*Creature Swap*, *Ante*, *Subspace Battle*): you pick which opponent takes part.
 - "Target 1 card" is one card in total.
 - "Your opponent's next turn" is the next turn of any opposing team.
 - Cards tributed for a cost all come from one team.

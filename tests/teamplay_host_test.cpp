@@ -34,12 +34,19 @@ int main(int argc, char** argv) {
 	game->script_dirs = { wide(root + "/run/repositories/cardscripts/"), wide(root + "/run/repositories/cardscripts/official/"), wide(root + "/run/repositories/cardscripts/pre-release/") };
 	game->ocgcore = Core::Load(wide(root + "/edopro/bin/release/"));
 	if(!game->ocgcore) { std::printf("cannot load the engine\n"); return 2; }
+	static std::atomic<DWORD> alive{ GetTickCount() };
+	std::thread([] { // says where it is stuck
+		for(;;) { Sleep(1000); if(GetTickCount() - alive > 45000) { std::printf("HANG\n"); PrintThreads(); std::fflush(stdout); _exit(4); } }
+	}).detach();
 	for(uint32_t i = 0; i < rooms; ++i) {
 		const uint32_t seed = first + i;
 		const uint16_t port = static_cast<uint16_t>(20000 + seed % 20000);
 		std::printf("room %u (%d teams of %d)\n", seed, teams, size); std::fflush(stdout);
+		alive = GetTickCount();
 		if(!NetServer::StartServer(port)) { Fail("cannot start the host"); break; }
 		Room room(teams, size, seed);
+		room.beat = &alive;
+		Room::LetAsk();
 		room.quit_midway = seed % 2 != 0;
 		room.partner_off = size > 1;
 		room.out_and_gone = teams > 2 && argc > 6 && !std::strcmp(argv[6], "gone");

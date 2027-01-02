@@ -18,7 +18,9 @@
 #include <cstdio>
 #include <deque>
 #include <fstream>
+#include <atomic>
 #include <map>
+#include <thread>
 #include <sstream>
 #include "teamplay_answers.h"
 #include <functional>
@@ -33,6 +35,7 @@ static SOCKET LoopbackSocket(int family, int type, int protocol) {
 #define socket(a, b, c) LoopbackSocket(a, b, c)
 #include "netserver.cpp"
 #undef socket
+#include "teamplay_crash.h"
 
 using namespace ygo;
 // The host's duel, to compare with what the players are told
@@ -55,6 +58,8 @@ struct Bot {
 	int order_heard{ -1 };         // turn order told by the host
 	int winner{ -1 };
 	std::map<int, int> seen;
+	struct Heard { DWORD at; int message, first; };
+	std::deque<Heard> heard;       // the last messages, for a room that gets stuck
 	int toggling{ 0 };             // switched it ON and OFF again: prompts around that time do not count (the switch may only arrive with the next prompt)
 	int started_by{ -1 };          // who said yes to the effect being activated
 	bool hides{ false };           // "Partner: OFF": only wants the prompts that are for them
@@ -153,20 +158,55 @@ struct Room {
 			if(b.open && b.held && !b.prompt.empty() && (!release_filter || release_filter(b, b.prompt.data()))) { answer(b.prompt.data(), teams, rng, b.tries, b.out); Answer(b); }
 	}
 	// "Partner: OFF": a "chain?" window about the hand must offer something of this duelist's own
+	// Whose card this is (code, then place), or -1. Asked on the host's own thread, by a timer there: a teammate
+	// may have answered already, and then the engine is running
+	struct Question { uint8_t card[14]; int duelist; std::atomic<int> state; }; // 0 none, 1 asked, 2 answered
+	static inline Question question{};
+	static inline bool can_ask = false;
+	static void AnswerQuestion(evutil_socket_t, short, void*) {
+		if(question.state != 1) return;
+		question.duelist = -1;
+		auto* host = *HostDuel();
+		if(host && host->pduel) {
+			OCG_QueryInfo info{ QUERY_CODE | QUERY_DUELIST, question.card[4], question.card[5] }; std::memcpy(&info.seq, question.card + 6, 4);
+			uint32_t len = 0, code = 0; int duelist = -1;
+			const auto* p = static_cast<const uint8_t*>(host->pduel->DuelQuery(&len, &info));
+			for(const auto* end = p + len; p && p + 6 <= end;) {
+				uint16_t size; std::memcpy(&size, p, 2); uint32_t flag; std::memcpy(&flag, p + 2, 4);
+				if(flag == QUERY_CODE) std::memcpy(&code, p + 6, 4);
+				if(flag == QUERY_DUELIST) duelist = p[6];
+				p += 2 + size;
+			}
+			if(!std::memcmp(&code, question.card, 4)) question.duelist = duelist;
+		}
+		question.state = 2;
+	}
+	// Right after the host started: the first player to connect wakes it up
+	static void LetAsk() {
+		const timeval often{ 0, 2000 };
+		question.state = 0;
+		can_ask = !event_add(event_new(NetServer::GetEventBase(), -1, EV_PERSIST, AnswerQuestion, nullptr), &often);
+	}
+	static int CardDuelist(const uint8_t* card) {
+		if(!can_ask) return -1;
+		std::memcpy(question.card, card, sizeof(question.card));
+		question.state = 1;
+		for(int i = 0; i < 5000 && question.state != 2; ++i) Sleep(1);
+		if(question.state != 2) { Fail("the host did not answer"); PrintThreads(); return -1; }
+		return question.duelist;
+	}
 	// The same for the targets and choices of an effect a teammate said yes to
 	void CheckStarted(Bot& b, const uint8_t* m) {
 		if(m[0] == MSG_CHAIN_SOLVING) resolving = true;
 		else if(m[0] == MSG_CHAIN_END || m[0] == MSG_NEW_TURN) resolving = false;
 		if(b.team < 0 || b.catching) return;
 		if(m[0] == MSG_SELECT_EFFECTYN && b.hides && !b.toggling && !resolving) {
-			// The host waits for the answer, so its engine can be asked whose card this is
-			auto* host = *HostDuel();
-			OCG_QueryInfo info{ QUERY_DUELIST, m[6], m[7] }; std::memcpy(&info.seq, m + 8, 4);
-			uint32_t len = 0;
-			const auto* q = host && host->pduel ? static_cast<const uint8_t*>(host->pduel->DuelQuery(&len, &info)) : nullptr;
-			if(q && len >= 7 && TeamIndex(m[6]) == b.team) {
-				if(q[6] == b.type % size) ++own_effects;
-				else { ++foreign_effects; std::printf("  a duelist was asked whether to use their teammate's card\n"); }
+			const int duelist = CardDuelist(m + 2);
+			if(duelist >= 0 && TeamIndex(m[6]) == b.team) {
+				if(duelist == b.type % size) ++own_effects;
+				else {
+					++foreign_effects; std::printf("  bot %d was asked whether to use the card of teammate %d (place %d %d %d)\n", b.id, duelist, m[6], m[7], m[8]);
+				}
 			}
 		}
 		if(m[0] == MSG_CHAINING) b.started_by = TeamIndex(m[15]) == b.team ? said_yes[b.team] : -1;
@@ -195,6 +235,7 @@ struct Room {
 	}
 	void Game_(Bot& b, const uint8_t* m, size_t len) {
 		++b.seen[m[0]];
+		if(m[0] != MSG_UPDATE_DATA && m[0] != MSG_UPDATE_CARD) { b.heard.push_back({ GetTickCount(), m[0], len > 1 ? m[1] : 0 }); if(b.heard.size() > 24) b.heard.pop_front(); }
 		CheckOwn(b, m, len);
 		CheckStarted(b, m);
 		switch(m[0]) {
@@ -372,7 +413,9 @@ struct Room {
 		}
 	}
 	// Reads whatever arrived; false when nothing did
+	std::atomic<DWORD>* beat{ nullptr }; // the time of the last sign of life
 	bool Pump() {
+		if(beat) *beat = GetTickCount();
 		bool any = false;
 		for(auto& b : bots) {
 			if(!b.open) continue;
@@ -397,7 +440,14 @@ struct Room {
 	}
 	template<typename F> bool Until(F done, int ms, const char* what) {
 		auto last = std::chrono::steady_clock::now();
+		const auto begin = last; bool told = false;
 		while(!done()) {
+			if(!told && std::chrono::steady_clock::now() - begin > std::chrono::seconds(75)) {
+				told = true; Fail(std::string("75 seconds were not enough for ") + what); std::printf("  %d prompts\n", prompts);
+				for(auto& h : history) std::printf("    %s\n", h.substr(0, 200).c_str());
+				for(auto& b : bots) { std::printf("    bot %d team %d open %d over %d held %d prompt %d, heard:", b.id, b.team, b.open, b.over, b.held, b.prompt.empty() ? -1 : b.prompt[0]); for(auto& m : b.heard) std::printf(" %d(%d)-%.1fs", m.message, m.first, (GetTickCount() - m.at) / 1000.0); std::printf("\n"); }
+				PrintThreads();
+			}
 			if(Pump()) { last = std::chrono::steady_clock::now(); continue; }
 			if(std::chrono::steady_clock::now() - last > std::chrono::milliseconds(ms)) { Fail(std::string("nothing happened while waiting for ") + what); return false; }
 			Sleep(1);

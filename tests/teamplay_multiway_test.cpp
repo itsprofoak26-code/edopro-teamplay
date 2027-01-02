@@ -187,6 +187,9 @@ static void card_reader(void*, uint32_t code, OCG_CardData* data) {
 	data->type = code == 15693423 ? TYPE_TRAP : code == 27204312 ? TYPE_MONSTER | TYPE_NORMAL | TYPE_TOKEN : TYPE_MONSTER | (code >= 3000 ? TYPE_EFFECT : TYPE_NORMAL);
 	data->level = 4; data->attribute = ATTRIBUTE_EARTH; data->race = RACE_WARRIOR;
 	data->attack = 1000; data->defense = 1000;
+	if(code == 2000) { data->attribute = ATTRIBUTE_DARK; data->race = RACE_SPELLCASTER; }
+	static const std::map<uint32_t, uint32_t> spells{ { 41350417, TYPE_SPELL | TYPE_QUICKPLAY }, { 31036355, TYPE_SPELL }, { 90359458, TYPE_SPELL }, { 69042950, TYPE_SPELL }, { 55144522, TYPE_SPELL }, { 95308449, TYPE_SPELL } };
+	if(const auto it = spells.find(code); it != spells.end()) data->type = it->second;
 }
 static int script_reader(void*, OCG_Duel duel, const char* name) {
 	for(const char* s : { SCRIPT_3001, SCRIPT_3002, SCRIPT_3003, SCRIPT_3004 }) {
@@ -211,6 +214,7 @@ struct Game {
 	OCG_Duel duel = nullptr;
 	std::vector<std::string> log;   // everything that happened, teams as letters
 	std::string asked;              // teams asked to respond, in order
+	std::string refuses;            // teams that answer "no"
 	std::map<char, int> conditions; // what restricts each team, as shown to the players
 	int last_condition = 0;
 	std::vector<uint32_t> effects;  // usable effects at the main menu
@@ -334,7 +338,11 @@ struct Game {
 					if(attack_team < 0 && option_pick < n) { pick = option_pick; ++asked_options; }
 					put(pick); break;
 				}
-				case MSG_SELECT_YESNO: case MSG_SELECT_EFFECTYN: put(1); break;
+				case MSG_SELECT_YESNO: case MSG_SELECT_EFFECTYN: {
+					const bool yes = refuses.find(letter(d[0])) == std::string::npos;
+					if(m[0] == MSG_SELECT_YESNO) note(yes ? "yes %c" : "no %c", letter(d[0]), 0);
+					put(yes); break;
+				}
 				case MSG_SELECT_CARD: {
 					const int team = *d++; ++d; const auto min = u32(); u32(); choices = u32();
 					note("select %c %d", letter(team), static_cast<int>(min));
@@ -372,6 +380,11 @@ struct Game {
 		if(it == effects.end()) return;
 		asked.clear(); log.clear();
 		put(static_cast<int32_t>((it - effects.begin()) << 16) | 5); run();
+	}
+	// The one card that can be used
+	void use_card() {
+		CHECK(effects.size() == 1, "%d usable effects instead of 1", static_cast<int>(effects.size()));
+		if(!effects.empty()) use(effects[0]);
 	}
 	void battle() { CHECK(bp, "%c has no Battle Phase", letter(player)); if(bp) { put(6); run(); } }
 	void attack(int team) {
@@ -669,6 +682,71 @@ int main(int argc, char** argv) {
 		CHECK(g.asked_options == 0, "effect %u asked who gets the cards", effect);
 		CHECK(g.cards(B, LOCATION_HAND) + g.cards(B, LOCATION_DECK) == other, "effect %u: B got C's cards", effect);
 		CHECK(g.cards(C, LOCATION_HAND) + g.cards(C, LOCATION_DECK) == hand + deck, "effect %u: C's cards must come back", effect);
+	}
+	std::printf("== each player can\n");
+	{
+		// Dark Magical Curtain: every player with a DARK Spellcaster (2000) in the hand or Deck may summon one
+		constexpr uint32_t CURTAIN = 41350417;
+		struct Case { const char* owners; const char* refuse; const char* summon; int teams; } cases[] = {
+			{ "AC", "", "AC", 3 }, { "AB", "", "AB", 3 }, { "ABC", "", "ABC", 3 }, { "ABC", "B", "AC", 3 }, { "ABC", "C", "AB", 3 },
+			{ "ABC", "A", "BC", 3 }, { "C", "", "C", 3 }, { "ABCD", "C", "ABD", 4 }, { "AD", "", "AD", 4 },
+		};
+		for(auto& c : cases) {
+			std::vector<Board> board{ { A, CURTAIN, 0, LOCATION_HAND } };
+			for(const char* o = c.owners; *o; ++o) board.push_back({ *o - 'A', 2000, 0, LOCATION_HAND });
+			Game g(board, 40, c.teams);
+			g.refuses = c.refuse;
+			g.use_card();
+			const std::string what = std::string("owned by ") + c.owners + (*c.refuse ? std::string(", refused by ") + c.refuse : "");
+			g.show(what.c_str());
+			for(int t = 0; t < c.teams; ++t) {
+				const char l = static_cast<char>('A' + t);
+				const int asks = g.count(std::string("yes ") + l) + g.count(std::string("no ") + l);
+				CHECK(asks == (std::strchr(c.owners, l) ? 1 : 0), "%s: %c was asked %d times", what.c_str(), l, asks);
+				CHECK(g.cards(t, LOCATION_MZONE) == (std::strchr(c.summon, l) ? 1 : 0), "%s: %c has %d monsters", what.c_str(), l, g.cards(t, LOCATION_MZONE));
+			}
+		}
+	}
+	for(const int chosen : { B, C }) {
+		// Creature Swap: between two players; the user picks the opponent
+		Game g({ { A, 31036355, 0, LOCATION_HAND }, { A, 1000 }, { B, 1010 }, { C, 1020 } });
+		g.option_pick = chosen == B ? 0 : 1;
+		g.use_card(); g.show("Creature Swap");
+		const int other = chosen == B ? C : B;
+		CHECK(g.count(std::string("select ") + static_cast<char>('A' + chosen) + " 1") == 1, "the chosen opponent picks a monster");
+		CHECK(g.count(std::string("select ") + static_cast<char>('A' + other) + " 1") == 0, "the other opponent must not be asked");
+		for(int t : { A, B, C }) CHECK(g.cards(t, LOCATION_MZONE) == 1, "%c has %d monsters", 'A' + t, g.cards(t, LOCATION_MZONE));
+		CHECK(g.held(chosen, LOCATION_MZONE, 0, 0) == 0 && g.held(other, LOCATION_MZONE, 0, 0) == 1, "the monsters must have changed sides");
+	}
+	{
+		// Crashbug Road: a monster from the hand with the Level of one's own monster
+		Game g({ { A, 69042950, 0, LOCATION_HAND }, { A, 1000 }, { B, 1010 }, { C, 1020 } });
+		g.use_card(); g.show("Crashbug Road");
+		for(int t : { A, B, C }) CHECK(g.cards(t, LOCATION_MZONE) == 2, "Crashbug Road: %c has %d monsters", 'A' + t, g.cards(t, LOCATION_MZONE));
+	}
+	std::printf("== both players: every team counts\n");
+	for(int teams : { 3, 4 }) for(int user = 0; user < teams; ++user) {
+		// Verre, the Maid of Endymion: usable if a Spell was activated this turn, whoever's turn it is
+		constexpr uint32_t VERRE = 22623509, POT = 55144522;
+		std::vector<Board> board{ { user, VERRE, 0, LOCATION_HAND }, { user, POT, 0, LOCATION_HAND } };
+		if(user) board.push_back({ user - 1, POT, 0, LOCATION_HAND });
+		Game g(board, 40, teams);
+		for(int t = 0; t < user; ++t) { if(t == user - 1) g.use_card(); g.end_turn(); }
+		CHECK(g.effects.size() == 1, "%d teams, %c: last turn's Spell must not count", teams, 'A' + user);
+		g.use_card(); // the only usable one is Pot of Greed
+		const int before = g.cards(user, LOCATION_MZONE);
+		g.use_card(); g.show("Verre");
+		CHECK(g.cards(user, LOCATION_MZONE) == before + 1, "%d teams: %c cannot summon Verre", teams, 'A' + user);
+	}
+	for(int user : { A, C }) {
+		// Final Countdown: its user wins after 20 turns
+		Game g({ { user, 95308449, 0, LOCATION_HAND } });
+		for(int t = 0; t < user; ++t) g.end_turn();
+		g.use_card();
+		int turns = 0;
+		while(g.winner < 0 && turns < 30) { g.end_turn(); ++turns; }
+		std::printf("  Final Countdown: %c wins after %d turns\n", Game::letter(g.winner), turns);
+		CHECK(g.winner == 8 + user && turns == 20, "Final Countdown must win for %c after 20 turns", 'A' + user);
 	}
 	std::printf("== conditions met by one opponent\n");
 	{
