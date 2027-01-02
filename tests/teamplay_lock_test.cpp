@@ -37,6 +37,9 @@ static int failures = 0;
 //   1 lock: cannot Special Summon except DARK      2 lock: cannot activate monster effects
 //   3 cost: did not Special Summon this turn; oath: cannot Special Summon this turn
 //   4 cost: discard duelist 1's card (3021), then lock as in 1
+//   5 battle restriction with a text: your monsters cannot attack directly this turn (as S:P Little Knight)
+//   7 lock as in 1, then 5
+//   8 usable while this monster can attack directly
 static const char USER_SCRIPT[] = R"lua(
 local function lock(c,tp,desc)
 	local e1=Effect.CreateEffect(c)
@@ -72,6 +75,21 @@ function c3020.initial_effect(c)
 		if chk==0 then return #g>0 end
 		Duel.SendtoGrave(g:GetFirst(),0x80+0x4000)
 	end,function(e,tp) lock(c,tp,77) end)
+	local function direct(tp)
+		local e1=Effect.CreateEffect(c)
+		e1:SetType(0x2) e1:SetCode(73) e1:SetTargetRange(0x4,0)
+		e1:SetReset(0x40000200) Duel.RegisterEffect(e1,tp)
+	end
+	local function text(tp,desc)
+		local e1=Effect.CreateEffect(c)
+		e1:SetDescription(desc) e1:SetProperty(0x800+0x4000000) e1:SetTargetRange(1,0)
+		e1:SetReset(0x40000200) Duel.RegisterEffect(e1,tp)
+	end
+	ign(5,nil,function(e,tp) direct(tp) text(tp,78) end)
+	ign(7,nil,function(e,tp) lock(c,tp,77) direct(tp) text(tp,78) end)
+	ign(8,function(e,tp,eg,ep,ev,re,r,rp,chk)
+		if chk==0 then return not e:GetHandler():IsHasEffect(73) end
+	end,function() end)
 end
 )lua";
 // Extra Deck monsters: send 1 monster you control that can be used as material for it
@@ -131,6 +149,8 @@ struct Menu {
 };
 struct Game {
 	OCG_Duel duel = nullptr;
+	int texts[3] = { 0, 0, 0 };      // texts of restrictions, per duelist of team 0
+	int direct = 0;                  // "direct attacks" announced for the whole team 0
 	int locks[3] = { 0, 0, 0 };      // restrictions announced per duelist of team 0
 	int turn = 0;
 	explicit Game(bool two_monsters = false) {
@@ -179,6 +199,10 @@ struct Game {
 				case 238: // MSG_TEAM_LOCK
 					if(d[0] == 0 && d[1] < 3 && d[3])
 						locks[d[1]] += d[2] ? 1 : -1;
+					else if(d[0] == 0 && d[1] < 3)
+						texts[d[1]] += d[2] ? 1 : -1;
+					else if(d[0] == 0 && d[1] == 0xff && (d[3] & 0x7f) == 25)
+						direct += d[2] ? 1 : -1;
 					break;
 				case MSG_NEW_TURN: if(++turn == 2) return out; break;
 				case MSG_SELECT_IDLECMD: {
@@ -304,6 +328,26 @@ int main(int argc, char** argv) {
 		auto m = g.use(g.menu(), 4, 0);
 		CHECK(g.locks[0] == 1 && g.locks[1] == 1, "a teammate who helps pay must share the lock (%d/%d)", g.locks[0], g.locks[1]);
 		expect("A locked, B helped pay", m, false, true, false, true);
+	}
+	const uint32_t desc = 5;
+	for(uint8_t user : { 0, 1 }) {
+		// "Your monsters cannot attack directly": the whole team, whoever used the card
+		Game g;
+		auto m = g.menu();
+		CHECK(m.use(8), "nothing stops direct attacks yet");
+		m = g.use(m, desc, user);
+		CHECK(!m.use(8), "effect %u used by %c must stop A's monster from attacking directly", desc, 'A' + user);
+		CHECK(!g.locks[0] && !g.locks[1] && !g.texts[0] && !g.texts[1], "effect %u: no duelist is singled out (%d %d, %d %d)", desc, g.locks[0], g.locks[1], g.texts[0], g.texts[1]);
+		CHECK(g.direct == 1, "effect %u: announced for the team (%d)", desc, g.direct);
+		g.end_turn();
+		CHECK(g.direct == 0, "effect %u: announced as over (%d)", desc, g.direct);
+	}
+	{
+		Game g;
+		auto m = g.use(g.menu(), 7, 1);
+		expect("B locked, and no direct attacks for the team", m, true, true, false, true);
+		CHECK(!m.use(8), "no direct attacks for A's monster either");
+		CHECK(g.locks[1] == 1 && !g.texts[0] && !g.texts[1], "only the summon restriction is B's alone (%d, %d)", g.locks[1], g.texts[1]);
 	}
 	std::printf(failures ? "FAILED (%d)\n" : "PASSED\n", failures);
 	return failures ? 1 : 0;

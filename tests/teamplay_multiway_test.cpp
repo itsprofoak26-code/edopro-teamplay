@@ -25,6 +25,7 @@ static void (*pSetResponse)(OCG_Duel, const void*, uint32_t);
 static int (*pLoadScript)(OCG_Duel, const char*, uint32_t, const char*);
 static uint32_t (*pQueryCount)(OCG_Duel, uint8_t, uint32_t);
 static int (*pSetTeamCount)(OCG_Duel, uint8_t);
+static void (*pSetActor)(OCG_Duel, uint8_t, uint8_t);
 static void* (*pQuery)(OCG_Duel, uint32_t*, const OCG_QueryInfo*);
 static int failures = 0;
 #define CHECK(cond, ...) do { if(!(cond)) { ++failures; std::printf("  FAIL: " __VA_ARGS__); std::printf("\n"); } } while(0)
@@ -187,6 +188,8 @@ static void card_reader(void*, uint32_t code, OCG_CardData* data) {
 	data->type = code == 15693423 ? TYPE_TRAP : code == 27204312 ? TYPE_MONSTER | TYPE_NORMAL | TYPE_TOKEN : TYPE_MONSTER | (code >= 3000 ? TYPE_EFFECT : TYPE_NORMAL);
 	data->level = 4; data->attribute = ATTRIBUTE_EARTH; data->race = RACE_WARRIOR;
 	data->attack = 1000; data->defense = 1000;
+	if(code == 3006) data->type |= TYPE_FUSION;
+	if(code == 29301450) { data->type |= TYPE_LINK; data->level = 2; data->link_marker = 0x28; data->defense = 0; } // S:P Little Knight
 	if(code == 2000) { data->attribute = ATTRIBUTE_DARK; data->race = RACE_SPELLCASTER; }
 	static const std::map<uint32_t, uint32_t> spells{ { 41350417, TYPE_SPELL | TYPE_QUICKPLAY }, { 31036355, TYPE_SPELL }, { 90359458, TYPE_SPELL }, { 69042950, TYPE_SPELL }, { 55144522, TYPE_SPELL }, { 95308449, TYPE_SPELL } };
 	if(const auto it = spells.find(code); it != spells.end()) data->type = it->second;
@@ -195,6 +198,10 @@ static int script_reader(void*, OCG_Duel duel, const char* name) {
 	for(const char* s : { SCRIPT_3001, SCRIPT_3002, SCRIPT_3003, SCRIPT_3004 }) {
 		if(!std::strncmp(std::strstr(s, "function c3") + 9, name, 5))
 			return pLoadScript(duel, s, static_cast<uint32_t>(std::strlen(s)), name);
+	}
+	for(const char* plain : { "c3005", "c3006" }) { // Effect Monsters without effects
+		const std::string text = std::string("function ") + plain + ".initial_effect() end";
+		if(!std::strncmp(plain, name, 5)) return pLoadScript(duel, text.data(), static_cast<uint32_t>(text.size()), name);
 	}
 	for(const char* dir : { "CardScripts/", "CardScripts/official/" }) {
 		std::ifstream in(std::string(dir) + name, std::ios::binary);
@@ -209,7 +216,7 @@ static void log_handler(void*, const char* str, int type) {
 	if(type == OCG_LOG_TYPE_ERROR) { std::printf("  [core error] %s\n", str); ++failures; }
 }
 
-struct Board { int team; uint32_t code; int seq = -1; uint32_t loc = LOCATION_MZONE; };
+struct Board { int team; uint32_t code; int seq = -1; uint32_t loc = LOCATION_MZONE; uint8_t duelist = 0; };
 struct Game {
 	OCG_Duel duel = nullptr;
 	std::vector<std::string> log;   // everything that happened, teams as letters
@@ -227,17 +234,19 @@ struct Game {
 	uint32_t choices = 0;           // cards offered at the last card selection
 	int winner = -1;
 	int asked_options = 0, option_pick = 0; // choices other than a team to attack
-	static char letter(int team) { return team >= 8 && team <= 11 ? static_cast<char>('A' + team - 8) : '?'; }
+	static char letter(int team) { return team >= 8 && team <= 11 ? static_cast<char>('A' + team - 8) : team == 0 || team == 1 ? static_cast<char>('A' + team) : '?'; }
 	int teams;
+	int base = 8;                   // the number of team A: 0 in a duel of two teams
+	uint32_t summons = 0;           // monsters that can be Special Summoned at the main menu
 	std::map<int, int> blocked; // zones not offered at the last zone selection, by team
-	explicit Game(const std::vector<Board>& board, int deck_c = 40, int team_count = 3) : teams(team_count) {
+	explicit Game(const std::vector<Board>& board, int deck_c = 40, int team_count = 3) : teams(team_count), base(team_count > 2 ? 8 : 0) {
 		OCG_DuelOptions o{};
 		o.seed[0] = 9; o.seed[1] = 10; o.seed[2] = 11; o.seed[3] = 12;
 		o.flags = DUEL_MODE_MR5 | DUEL_TEAM_PLAY;
 		o.team1 = { 8000, 5, 1 }; o.team2 = { 8000, 5, 1 };
 		o.cardReader = card_reader; o.scriptReader = script_reader; o.logHandler = log_handler;
 		pCreateDuel(&duel, &o);
-		CHECK(pSetTeamCount(duel, static_cast<uint8_t>(teams)), "the duel must accept %d teams", teams);
+		if(teams > 2) CHECK(pSetTeamCount(duel, static_cast<uint8_t>(teams)), "the duel must accept %d teams", teams);
 		if(std::any_of(board.begin(), board.end(), [](const Board& b) { return b.code > 10000; })) // real cards
 			for(const char* name : { "constant.lua", "utility.lua" }) CHECK(script_reader(nullptr, duel, name), "cannot load %s", name);
 		OCG_NewCardInfo ci{};
@@ -249,7 +258,7 @@ struct Game {
 			}
 		ci.duelist = 0; ci.loc = LOCATION_MZONE; ci.pos = POS_FACEUP_ATTACK;
 		int seq[4] = {};
-		for(auto& b : board) { ci.team = ci.con = static_cast<uint8_t>(b.team); ci.code = b.code; ci.loc = b.loc; ci.pos = b.loc == LOCATION_MZONE ? POS_FACEUP_ATTACK : POS_FACEDOWN_DEFENSE; ci.seq = b.loc != LOCATION_MZONE ? 0 : b.seq >= 0 ? b.seq : seq[b.team]++; pNewCard(duel, &ci); }
+		for(auto& b : board) { ci.team = ci.con = static_cast<uint8_t>(b.team); ci.code = b.code; ci.duelist = b.duelist; ci.loc = b.loc; ci.pos = b.loc == LOCATION_MZONE ? POS_FACEUP_ATTACK : POS_FACEDOWN_DEFENSE; ci.seq = b.loc != LOCATION_MZONE ? 0 : b.seq >= 0 ? b.seq : seq[b.team]++; pNewCard(duel, &ci); }
 		pStartDuel(duel);
 		run();
 	}
@@ -257,7 +266,7 @@ struct Game {
 	void put(int32_t v) { pSetResponse(duel, &v, sizeof(v)); }
 	void note(const char* f, int a, int b) { char s[80]; std::sprintf(s, f, a, b); log.push_back(s); }
 	int count(const std::string& what) const { return static_cast<int>(std::count(log.begin(), log.end(), what)); }
-	int cards(int team, uint32_t loc) const { return static_cast<int>(pQueryCount(duel, static_cast<uint8_t>(8 + team), loc)); }
+	int cards(int team, uint32_t loc) const { return static_cast<int>(pQueryCount(duel, static_cast<uint8_t>(base + team), loc)); }
 	// Cards of one duelist's Deck list (1000 + 10 * team + duelist) in each duelist's hand or Deck
 	int held(int team, uint32_t loc, int holder, int from) const {
 		int found = 0;
@@ -312,7 +321,7 @@ struct Game {
 				case MSG_RETRY: std::printf("  FAIL: engine rejected an answer\n"); ++failures; return;
 				case MSG_SELECT_IDLECMD: {
 					at = m[0]; player = *d++;
-					for(int size : { 10, 10, 7, 10, 10 }) { const auto n = u32(); d += n * size; }
+					for(int i = 0; i < 5; ++i) { const auto n = u32(); d += n * (i == 2 ? 7 : 10); if(i == 1) summons = n; }
 					for(uint32_t n = u32(); n; --n) { d += 10; effects.push_back(u32()); d += 5; }
 					bp = d[0] != 0;
 					return;
@@ -327,7 +336,7 @@ struct Game {
 					const int team = d[0]; const bool forced = d[2] != 0; uint32_t n; std::memcpy(&n, d + 11, 4);
 					asked += letter(team);
 					if(forced) put(0);
-					else if(n && responses[team - 8] > 0) { --responses[team - 8]; asked += '*'; put(0); }
+					else if(n && responses[team - base] > 0) { --responses[team - base]; asked += '*'; put(0); }
 					else put(-1);
 					break;
 				}
@@ -350,6 +359,12 @@ struct Game {
 					for(uint32_t i = 0; i < min; ++i) r.push_back(static_cast<int32_t>(choices - 1 - i));
 					pSetResponse(duel, r.data(), static_cast<uint32_t>(r.size() * 4)); break;
 				}
+				case MSG_SELECT_UNSELECT_CARD: { // the first one, until it is enough
+					const bool finish = d[1] != 0; uint32_t n; std::memcpy(&n, d + 11, 4);
+					if(finish || !n) put(-1);
+					else { const int32_t pick[2] = { 1, 0 }; pSetResponse(duel, pick, 8); }
+					break;
+				}
 				case MSG_SORT_CARD: {
 					const int team = *d++; const auto n = u32(); note("sort %c %d", letter(team), static_cast<int>(n));
 					std::vector<int8_t> r; for(uint32_t i = 0; i < n; ++i) r.push_back(static_cast<int8_t>(n - 1 - i));
@@ -358,10 +373,16 @@ struct Game {
 				case MSG_SELECT_POSITION: put(POS_FACEUP_ATTACK); break;
 				case MSG_SELECT_PLACE: case MSG_SELECT_DISFIELD: {
 					blocked.clear(); uint8_t pick[3] = {};
+					if(base == 0) { // two teams: one's own zones first, used ones as bits
+						uint32_t used; std::memcpy(&used, d + 2, 4);
+						pick[0] = d[0]; pick[1] = LOCATION_MZONE;
+						while(pick[2] < 6 && ((used >> pick[2]) & 1)) ++pick[2];
+						pSetResponse(duel, pick, 3); break;
+					}
 					const int n = d[6];
 					for(int i = 0; i < n; ++i) {
 						uint16_t mask; std::memcpy(&mask, d + 8 + i * 3, 2);
-						blocked[d[7 + i * 3] - 8] = mask;
+						blocked[d[7 + i * 3] - base] = mask;
 						for(uint8_t z = 0; z < 13 && !pick[1]; ++z) if(!(mask & (1 << z)) && z != 7) { pick[0] = d[7 + i * 3]; pick[1] = z < 8 ? LOCATION_MZONE : LOCATION_SZONE; pick[2] = z % 8; }
 					}
 					pSetResponse(duel, pick, 3); break;
@@ -404,7 +425,7 @@ int main(int argc, char** argv) {
 #define LOAD(var, name) var = reinterpret_cast<decltype(var)>(GetProcAddress(lib, "OCG_" name)); if(!var) { std::printf("missing %s\n", name); return 2; }
 	LOAD(pCreateDuel, "CreateDuel"); LOAD(pDestroyDuel, "DestroyDuel"); LOAD(pNewCard, "DuelNewCard"); LOAD(pStartDuel, "StartDuel");
 	LOAD(pProcess, "DuelProcess"); LOAD(pGetMessage, "DuelGetMessage"); LOAD(pSetResponse, "DuelSetResponse"); LOAD(pLoadScript, "LoadScript");
-	LOAD(pQueryCount, "DuelQueryCount"); LOAD(pSetTeamCount, "DuelSetTeamCount"); LOAD(pQuery, "DuelQuery");
+	LOAD(pQueryCount, "DuelQueryCount"); LOAD(pSetTeamCount, "DuelSetTeamCount"); LOAD(pQuery, "DuelQuery"); LOAD(pSetActor, "DuelSetTeamActor");
 
 	std::printf("== setup and turn order\n");
 	{
@@ -737,6 +758,23 @@ int main(int argc, char** argv) {
 		const int before = g.cards(user, LOCATION_MZONE);
 		g.use_card(); g.show("Verre");
 		CHECK(g.cards(user, LOCATION_MZONE) == before + 1, "%d teams: %c cannot summon Verre", teams, 'A' + user);
+	}
+	std::printf("== battle restrictions are for the whole team\n");
+	for(int teams : { 2, 3, 4 }) for(const bool restricted : { true, false }) {
+		// S:P Little Knight, Link Summoned by B's second duelist with a Fusion Monster: its effect stops direct attacks
+		constexpr uint32_t KNIGHT = 29301450;
+		Game g({ { B, KNIGHT, 0, LOCATION_EXTRA, 1 }, { B, 3005, 0 }, { B, restricted ? 3006u : 3005u, 1 },
+			{ B, 1010, 2 }, { A, 1000, 0, LOCATION_GRAVE } }, 40, teams);
+		g.end_turn();
+		pSetActor(g.duel, static_cast<uint8_t>(g.base + B), 1);
+		CHECK(g.summons == 1, "%d teams: Little Knight cannot be summoned", teams);
+		g.responses[B] = 1; g.log.clear(); g.put(1); g.run();
+		g.show("Little Knight");
+		CHECK(g.cards(A, LOCATION_GRAVE) == (restricted ? 0 : 1) && g.cards(B, LOCATION_MZONE) == 2, "%d teams: %d cards in A's GY, %d monsters", teams, g.cards(A, LOCATION_GRAVE), g.cards(B, LOCATION_MZONE));
+		g.battle();
+		const auto direct = std::count(g.attacks.begin(), g.attacks.end(), true);
+		std::printf("  %d teams, effect %s: %d attackers, %d directly\n", teams, restricted ? "used" : "not used", static_cast<int>(g.attacks.size()), static_cast<int>(direct));
+		CHECK(direct == (restricted ? 0 : 2), "%d teams: the teammate's monster too must not attack directly", teams);
 	}
 	for(int user : { A, C }) {
 		// Final Countdown: its user wins after 20 turns

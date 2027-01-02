@@ -138,12 +138,13 @@ activate this" and similar lock **one duelist**, not the team:
 - If a locked duelist clicks a shared card their lock forbids, a Spell/Trap counts as used by a teammate
   who is not locked (that is how setting a card passes it on). A monster summoned from a teammate's
   Extra Deck then counts as summoned by that teammate.
-- "The turn you activate this" looks only at what that duelist summoned or attacked with this turn.
+- "The turn you activate this" looks only at what that duelist summoned this turn.
 - A monster that leaves the field or changes sides goes back to belonging to its owner.
 - **Shown** with a padlock on the locked cards; hover one to read the restrictions.
 - **Still per team:** Normal Summons, "once per turn", and limits that count uses ("you can only
-  activate 1 other Mulcharmy monster effect this turn"). Battle Phase restrictions ("you cannot
-  conduct your Battle Phase") too, because the phase is shared.
+  activate 1 other Mulcharmy monster effect this turn"). Battle restrictions too,
+  because the phase is shared: "you cannot conduct your Battle Phase", "your monsters cannot attack",
+  "cannot attack directly" (*S:P Little Knight*). "If you did not attack this turn" looks at the whole team.
 - Not covered yet: a monster's own special way of summoning that tributes or banishes a locked monster
   without calling it Fusion, Ritual, Synchro, Xyz or Link material is not checked against the lock.
 
